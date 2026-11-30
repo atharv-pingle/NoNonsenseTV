@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Gold bullion ingot symbol -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="32dp"
+    android:height="32dp"
+    android:viewportWidth="32"
+    android:viewportHeight="32">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M 6 19 L 9 9 L 23 9 L 26 19 Z M 8 20 L 5 20 L 7 26 L 25 26 L 27 20 L 24 20 L 22 24 L 10 24 Z M 11 11 L 21 11 L 23 17 L 9 17 Z" />
+</vector>

@@ -116,6 +116,15 @@ final class Prefs {
     static boolean weather() { return sp().getBoolean("weather", true); }
     static void setWeather(boolean on) { put("weather", on); }
 
+    static boolean scenes() { return sp().getBoolean("scenes", false); }
+    static void setScenes(boolean on) { put("scenes", on); }
+
+    static boolean weatherFx() { return sp().getBoolean("weather_fx", false); }
+    static void setWeatherFx(boolean on) { put("weather_fx", on); }
+
+    static boolean oled() { return sp().getBoolean("oled", false); }
+    static void setOled(boolean on) { put("oled", on); }
+
     static boolean quotes() { return sp().getBoolean("quotes", Config.SHOW_CRYPTO); }
     static void setQuotes(boolean on) { put("quotes", on); }
 

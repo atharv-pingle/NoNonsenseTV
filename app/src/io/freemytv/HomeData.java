@@ -33,16 +33,9 @@ import java.util.concurrent.Executors;
  * Neither source needs a key. Location and currency come from config.properties.
  */
 final class HomeData {
-    static final String[] COINS = {"BTC", "ETH", "SOL", "USDT"};
-    static final String[] COIN_NAMES = {"Bitcoin", "Ethereum", "Solana", "Dollar"};
+    static final String[] COINS = {"NIFTY", "BANKNIFTY", "GOLD", "SILVER", "NASDAQ"};
+    static final String[] COIN_NAMES = {"Nifty 50", "Bank Nifty", "Gold (10g)", "Silver (1kg)", "NASDAQ"};
     private static final String CURRENCY = Config.CURRENCY.trim().toUpperCase(Locale.ROOT);
-    /** Binance has no pairs in some currencies (INR...) and then refuses the whole request: prices go in dollars instead. */
-    private static volatile boolean inDollars;
-
-    /** Binance quotes dollars as USDT. */
-    private static String quote() {
-        return CURRENCY.equals("USD") || inDollars ? "USDT" : CURRENCY;
-    }
     private static final String WEATHER_QUERY = "&current=temperature_2m,weather_code,is_day&daily=temperature_2m_max,temperature_2m_min,sunrise,sunset"
             + "&hourly=temperature_2m,weather_code,is_day&timezone=auto&forecast_days=2";
 
@@ -53,10 +46,35 @@ final class HomeData {
     private static String weatherUrl() {
         return "https://api.open-meteo.com/v1/forecast?latitude=" + Prefs.latitude() + "&longitude=" + Prefs.longitude() + WEATHER_QUERY;
     }
-    private static final long PRICES_EVERY = 5 * 60_000L, WEATHER_EVERY = 30 * 60_000L;
+    private static final long PRICES_EVERY = 5 * 60_000L, WEATHER_EVERY = 30 * 60_000L, NEWS_EVERY = 15 * 60_000L;
+    private static final TimeZone IST = TimeZone.getTimeZone("Asia/Kolkata");
+
+    /** True during NSE equity hours (Mon-Fri 09:15-15:30 IST). */
+    static boolean isNseOpen() {
+        java.util.Calendar cal = java.util.Calendar.getInstance(IST);
+        int dow = cal.get(java.util.Calendar.DAY_OF_WEEK);
+        if (dow == java.util.Calendar.SATURDAY || dow == java.util.Calendar.SUNDAY) return false;
+        int mins = cal.get(java.util.Calendar.HOUR_OF_DAY) * 60 + cal.get(java.util.Calendar.MINUTE);
+        return mins >= 9 * 60 + 15 && mins <= 15 * 60 + 30;
+    }
+
+    /** True during MCX commodity hours for Gold/Silver (Mon-Fri 09:00-23:30 IST). */
+    static boolean isMcxOpen() {
+        java.util.Calendar cal = java.util.Calendar.getInstance(IST);
+        int dow = cal.get(java.util.Calendar.DAY_OF_WEEK);
+        if (dow == java.util.Calendar.SATURDAY || dow == java.util.Calendar.SUNDAY) return false;
+        int mins = cal.get(java.util.Calendar.HOUR_OF_DAY) * 60 + cal.get(java.util.Calendar.MINUTE);
+        return mins >= 9 * 60 && mins <= 23 * 60 + 30;
+    }
+
+    /** Market-aware refresh interval: 1 min during NSE hours, 2 min during MCX hours, 15 min off-hours. */
+    static long pricesInterval() {
+        if (isNseOpen()) return 60_000L;
+        if (isMcxOpen()) return 2 * 60_000L;
+        return 15 * 60_000L;
+    }
     interface Listener { void onData(); }
 
-    /** BTC, ETH and SOL; in Brazilian reais also the dollar (USDT/BRL), which Binance doesn't list for most currencies. */
     static int coinCount() {
         return Prefs.quotes() ? active().length : 0;
     }
@@ -64,13 +82,12 @@ final class HomeData {
     private static volatile int[] activeCoins;
     private static volatile int activeVersion = -1;
 
-    /** Indexes in COINS of the coins the user has on (and that Binance lists in this currency). */
     static int[] active() {
         int[] a = activeCoins;
         if (a != null && activeVersion == Prefs.version) return a;
         int n = 0;
         int[] tmp = new int[COINS.length];
-        for (int i = 0; i < COINS.length; i++) if (Prefs.coin(i) && (i < 3 || CURRENCY.equals("BRL"))) tmp[n++] = i;
+        for (int i = 0; i < COINS.length; i++) if (Prefs.coin(i)) tmp[n++] = i;
         a = java.util.Arrays.copyOf(tmp, n);
         activeCoins = a;
         activeVersion = Prefs.version;
@@ -86,38 +103,16 @@ final class HomeData {
     }
 
     static String coinName(int i) {
-        return i == 3 ? Ui.tr("Dollar") : COIN_NAMES[i];
-    }
-
-    /** Binance.com refuses the US (HTTP 451); Binance.US answers the same call in dollars. */
-    private static final String[] PRICE_HOSTS = {"https://api.binance.com", "https://api.binance.us"};
-
-    private static String pricesPath() {
-        StringBuilder symbols = new StringBuilder();
-        int[] coins = active();
-        for (int i = 0; i < coins.length; i++) symbols.append(i == 0 ? "" : ",").append("%22").append(COINS[coins[i]]).append(quote()).append("%22");
-        return "/api/v3/ticker/24hr?type=MINI&symbols=%5B" + symbols + "%5D";
-    }
-
-    private static String getPrices() throws IOException {
-        IOException failed = null;
-        for (String host : PRICE_HOSTS) {
-            try {
-                return get(host + pricesPath());
-            } catch (IOException e) {
-                failed = e;
-                // A pair Binance doesn't list (HTTP 400) isn't a refusal: the caller falls back to dollars instead.
-                if ("HTTP 400".equals(e.getMessage())) break;
-            }
-        }
-        throw failed;
+        return i >= 0 && i < COIN_NAMES.length ? COIN_NAMES[i] : "";
     }
 
     static final class Weather {
         double temp = Double.NaN, max = Double.NaN, min = Double.NaN;
         int code = -1;
+        int aqi = -1;
         boolean isDay = true;
         long sunrise, sunset;   // today's, in epoch ms
+        String rainAlert = "";
         // Next hours (starting at the next full hour): time, temperature, code and day/night.
         final List<Long> hours = new ArrayList<>();
         final List<Double> hourTemp = new ArrayList<>();
@@ -132,22 +127,22 @@ final class HomeData {
         return instance;
     }
 
-    final double[] prices = {Double.NaN, Double.NaN, Double.NaN, Double.NaN};
+    final double[] prices = {Double.NaN, Double.NaN, Double.NaN, Double.NaN, Double.NaN};
     /** 24 h change (%), in the same order. */
-    final double[] changes = {Double.NaN, Double.NaN, Double.NaN, Double.NaN};
-    volatile long pricesAt, weatherAt;
+    final double[] changes = {Double.NaN, Double.NaN, Double.NaN, Double.NaN, Double.NaN};
+    volatile long pricesAt, weatherAt, newsAt;
     volatile Weather weather = new Weather();
+    volatile List<String> headlines = new ArrayList<>();
 
     private final SharedPreferences cache;
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private final Handler main = new Handler(Looper.getMainLooper());
     private final List<Listener> listeners = new ArrayList<>();
-    private volatile boolean fetchingPrices, fetchingWeather;
-    private volatile long pricesFailedAt, weatherFailedAt;
+    private volatile boolean fetchingPrices, fetchingWeather, fetchingNews;
+    private volatile long pricesFailedAt, weatherFailedAt, newsFailedAt;
 
     private HomeData(Context c) {
         cache = c.getSharedPreferences("homedata", Context.MODE_PRIVATE);
-        inDollars = CURRENCY.equals(cache.getString("dollarsFor", ""));
         try {
             if (Prefs.quotes()) {
                 String p = cache.getString("prices", null);
@@ -158,6 +153,7 @@ final class HomeData {
             // The cached forecast is for the city it was fetched for; another city means fetch again.
             if (w != null && weatherPlace().equals(cache.getString("weatherPlace", ""))) {
                 weather = parseWeather(w);
+                weather.aqi = cache.getInt("aqi", -1);
                 weatherAt = cache.getLong("weatherAt", 0);
             }
         } catch (Exception ignored) {}
@@ -170,46 +166,56 @@ final class HomeData {
     void refreshIfStale() {
         long now = System.currentTimeMillis();
         // A negative age (the TV's clock went back) counts as stale: otherwise the data would freeze.
-        if (!fetchingPrices && coinCount() > 0 && (now - pricesAt > PRICES_EVERY || now < pricesAt) && !failedRecently(pricesFailedAt, now)) {
+        if (!fetchingPrices && coinCount() > 0 && (now - pricesAt > pricesInterval() || now < pricesAt) && !failedRecently(pricesFailedAt, now)) {
             fetchingPrices = true;
             io.execute(() -> {
                 try {
-                    String body;
-                    try {
-                        body = getPrices();
-                    } catch (IOException e) {
-                        if (inDollars || CURRENCY.equals("USD") || !"HTTP 400".equals(e.getMessage())) throw e;
-                        inDollars = true;
-                        cache.edit().putString("dollarsFor", CURRENCY).apply();
-                        AppLog.w("prices: Binance has no " + CURRENCY + " pairs, using dollars");
-                        body = getPrices();
-                    }
-                    parsePrices(body);
+                    fetchMarketQuotes();
                     pricesAt = System.currentTimeMillis();
-                    cache.edit().putString("prices", body).putLong("pricesAt", pricesAt).apply();
+                    cache.edit().putString("prices", serializePrices()).putLong("pricesAt", pricesAt).apply();
                     notifyListeners();
                 } catch (Exception e) {
                     pricesFailedAt = System.currentTimeMillis();
-                    AppLog.w("prices: " + e.getMessage());
+                    AppLog.w("market prices: " + e.getMessage());
                 } finally {
                     fetchingPrices = false;
                 }
             });
         }
-        if (!fetchingWeather && (now - weatherAt > WEATHER_EVERY || now < weatherAt) && !failedRecently(weatherFailedAt, now)) {
+        if (!fetchingWeather && ((now - weatherAt > WEATHER_EVERY || now < weatherAt) || weather.aqi < 0) && !failedRecently(weatherFailedAt, now)) {
             fetchingWeather = true;
             io.execute(() -> {
                 try {
                     String body = get(weatherUrl());
-                    weather = parseWeather(body);
+                    Weather nextWx = parseWeather(body);
+                    nextWx.aqi = fetchAqi();
+                    weather = nextWx;
                     weatherAt = System.currentTimeMillis();
-                    cache.edit().putString("weather", body).putLong("weatherAt", weatherAt).putString("weatherPlace", weatherPlace()).apply();
+                    cache.edit().putString("weather", body).putLong("weatherAt", weatherAt).putString("weatherPlace", weatherPlace()).putInt("aqi", nextWx.aqi).apply();
                     notifyListeners();
                 } catch (Exception e) {
                     weatherFailedAt = System.currentTimeMillis();
                     AppLog.w("weather: " + e.getMessage());
                 } finally {
                     fetchingWeather = false;
+                }
+            });
+        }
+        if (!fetchingNews && (now - newsAt > NEWS_EVERY || now < newsAt) && !failedRecently(newsFailedAt, now)) {
+            fetchingNews = true;
+            io.execute(() -> {
+                try {
+                    List<String> list = fetchNews();
+                    if (!list.isEmpty()) {
+                        headlines = list;
+                        newsAt = System.currentTimeMillis();
+                        notifyListeners();
+                    }
+                } catch (Exception e) {
+                    newsFailedAt = System.currentTimeMillis();
+                    AppLog.w("news: " + e.getMessage());
+                } finally {
+                    fetchingNews = false;
                 }
             });
         }
@@ -223,23 +229,88 @@ final class HomeData {
         main.post(() -> { for (Listener l : new ArrayList<>(listeners)) l.onData(); });
     }
 
-    private void parsePrices(String body) throws Exception {
-        JSONArray list = new JSONArray(body);
-        String quote = quote();
-        int found = 0;
-        for (int i = 0; i < list.length(); i++) {
-            JSONObject o = list.getJSONObject(i);
-            String symbol = o.getString("symbol");
-            for (int k = 0; k < COINS.length; k++) {
-                if (!symbol.equals(COINS[k] + quote)) continue;
-                found++;
-                double last = Double.parseDouble(o.optString("lastPrice", o.optString("price", "NaN")));
-                double open = Double.parseDouble(o.optString("openPrice", "NaN"));
-                prices[k] = last;
-                changes[k] = open > 0 ? (last - open) / open * 100 : Double.NaN;
-            }
+    private void fetchMarketQuotes() {
+        // 1. Nifty 50 (^NSEI)
+        double[] nse = fetchChartQuote("%5ENSEI");
+        if (!Double.isNaN(nse[0])) {
+            prices[0] = nse[0];
+            changes[0] = nse[1];
         }
-        if (found == 0) pricesAt = 0;   // cached in another currency (config changed): fetch again
+
+        // 2. Bank Nifty (^NSEBANK)
+        double[] bank = fetchChartQuote("%5ENSEBANK");
+        if (!Double.isNaN(bank[0])) {
+            prices[1] = bank[0];
+            changes[1] = bank[1];
+        }
+
+        // 3. USD to INR conversion rate
+        double[] fx = fetchChartQuote("USDINR=X");
+        double usdInr = !Double.isNaN(fx[0]) ? fx[0] : 86.5;
+
+        // 4. Gold 24K per 10g (including Indian import duty, cess & 3% GST: 1.185 domestic factor)
+        double[] gold = fetchChartQuote("GC=F");
+        if (!Double.isNaN(gold[0])) {
+            prices[2] = Math.round((gold[0] / 31.1034768) * 10.0 * usdInr * 1.185);
+            changes[2] = gold[1];
+        }
+
+        // 5. Silver per 1kg (including Indian import duty, cess & 3% GST: 1.32 domestic factor)
+        double[] silver = fetchChartQuote("SI=F");
+        if (!Double.isNaN(silver[0])) {
+            prices[3] = Math.round((silver[0] / 31.1034768) * 1000.0 * usdInr * 1.32);
+            changes[3] = silver[1];
+        }
+
+        // 6. NASDAQ Composite (^IXIC)
+        double[] nasdaq = fetchChartQuote("%5EIXIC");
+        if (!Double.isNaN(nasdaq[0])) {
+            prices[4] = nasdaq[0];
+            changes[4] = nasdaq[1];
+        }
+    }
+
+    private static double[] fetchChartQuote(String symbol) {
+        try {
+            String url = "https://query1.finance.yahoo.com/v8/finance/chart/" + symbol + "?interval=1d&range=1d";
+            String body = get(url);
+            JSONObject root = new JSONObject(body);
+            JSONObject meta = root.getJSONObject("chart").getJSONArray("result").getJSONObject(0).getJSONObject("meta");
+            double price = meta.getDouble("regularMarketPrice");
+            double prevClose = meta.optDouble("chartPreviousClose", meta.optDouble("previousClose", price));
+            double change = prevClose > 0 ? (price - prevClose) / prevClose * 100.0 : 0.0;
+            return new double[]{price, change};
+        } catch (Exception e) {
+            AppLog.w("fetchChartQuote " + symbol + ": " + e.getMessage());
+            return new double[]{Double.NaN, Double.NaN};
+        }
+    }
+
+    private void parsePrices(String body) throws Exception {
+        JSONObject obj = new JSONObject(body);
+        JSONArray p = obj.getJSONArray("prices");
+        JSONArray ch = obj.getJSONArray("changes");
+        for (int i = 0; i < COINS.length && i < p.length(); i++) {
+            prices[i] = p.getDouble(i);
+            changes[i] = ch.getDouble(i);
+        }
+    }
+
+    private String serializePrices() {
+        try {
+            JSONObject obj = new JSONObject();
+            JSONArray p = new JSONArray();
+            JSONArray ch = new JSONArray();
+            for (int i = 0; i < COINS.length; i++) {
+                p.put(prices[i]);
+                ch.put(changes[i]);
+            }
+            obj.put("prices", p);
+            obj.put("changes", ch);
+            return obj.toString();
+        } catch (Exception e) {
+            return "{}";
+        }
     }
 
     private static Weather parseWeather(String body) throws Exception {
@@ -265,13 +336,71 @@ final class HomeData {
             for (int i = 0; i < times.length() && w.hours.size() < 6; i++) {
                 long at = localTime(times.getString(i), zone);
                 if (at <= now) continue;
+                int hCode = codes.getInt(i);
                 w.hours.add(at);
                 w.hourTemp.add(temps.getDouble(i));
-                w.hourCode.add(codes.getInt(i));
+                w.hourCode.add(hCode);
                 w.hourDay.add(days == null || days.optInt(i, 1) == 1);
+                if (w.rainAlert.isEmpty() && isRainCode(hCode)) {
+                    w.rainAlert = "Rain at " + hour(at);
+                }
+            }
+            if (w.rainAlert.isEmpty() && !w.hours.isEmpty()) {
+                w.rainAlert = "No rain · 6h";
             }
         }
         return w;
+    }
+
+    private static boolean isRainCode(int c) {
+        return (c >= 51 && c <= 67) || (c >= 80 && c <= 82) || (c >= 95 && c <= 99);
+    }
+
+    private static int fetchAqi() {
+        try {
+            String url = "https://air-quality-api.open-meteo.com/v1/air-quality?latitude=" + Prefs.latitude()
+                    + "&longitude=" + Prefs.longitude() + "&current=us_aqi";
+            JSONObject root = new JSONObject(get(url));
+            return root.getJSONObject("current").optInt("us_aqi", -1);
+        } catch (Exception e) {
+            return -1;
+        }
+    }
+
+    static String aqiLabel(int aqi) {
+        if (aqi < 0) return "";
+        if (aqi <= 50) return "AQI " + aqi + " · Good";
+        if (aqi <= 100) return "AQI " + aqi + " · Moderate";
+        if (aqi <= 150) return "AQI " + aqi + " · Fair";
+        if (aqi <= 200) return "AQI " + aqi + " · Unhealthy";
+        return "AQI " + aqi + " · Poor";
+    }
+
+    private static List<String> fetchNews() throws Exception {
+        String xml = get("https://economictimes.indiatimes.com/markets/rssfeeds/1977021501.cms");
+        List<String> out = new ArrayList<>();
+        org.xmlpull.v1.XmlPullParser xp = android.util.Xml.newPullParser();
+        xp.setInput(new java.io.StringReader(xml));
+        boolean inItem = false;
+        String tag = "";
+        int ev = xp.getEventType();
+        while (ev != org.xmlpull.v1.XmlPullParser.END_DOCUMENT && out.size() < 6) {
+            if (ev == org.xmlpull.v1.XmlPullParser.START_TAG) {
+                tag = xp.getName();
+                if ("item".equalsIgnoreCase(tag)) inItem = true;
+            } else if (ev == org.xmlpull.v1.XmlPullParser.TEXT && inItem && "title".equalsIgnoreCase(tag)) {
+                String t = xp.getText();
+                if (t != null) {
+                    t = t.trim();
+                    if (!t.isEmpty()) out.add(t);
+                }
+            } else if (ev == org.xmlpull.v1.XmlPullParser.END_TAG) {
+                if ("item".equalsIgnoreCase(xp.getName())) inItem = false;
+                tag = "";
+            }
+            ev = xp.next();
+        }
+        return out;
     }
 
     private static long localTime(String iso, TimeZone zone) throws ParseException {
@@ -304,9 +433,9 @@ final class HomeData {
 
     private static String get(String url) throws IOException {
         HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
-        c.setConnectTimeout(6000);
-        c.setReadTimeout(6000);
-        c.setRequestProperty("User-Agent", "FreeMyTV");
+        c.setConnectTimeout(8000);
+        c.setReadTimeout(8000);
+        c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 11; FreeMyTV)");
         try {
             if (c.getResponseCode() != 200) throw new IOException("HTTP " + c.getResponseCode());
             try (InputStream in = c.getInputStream()) {
@@ -352,28 +481,25 @@ final class HomeData {
     /** 416.3k · 12.2k · 1.04k · 531 · 5.05: abbreviated, for the price row on the home screen. */
     static String compact(double v) {
         if (Double.isNaN(v)) return "—";
-        if (v >= 10_000) return String.format(locale(), "%.1fk", v / 1000);
-        if (v >= 1000) return String.format(locale(), "%.2fk", v / 1000);
-        if (v >= 100) return String.format(locale(), "%.0f", v);
-        return String.format(locale(), "%.2f", v);
+        if (v >= 1000) return String.format(Locale.US, "%.1fk", v / 1000.0);
+        if (v >= 100) return String.format(Locale.US, "%.0f", v);
+        return String.format(Locale.US, "%.2f", v);
     }
 
-    /**
-     * $108,234 · $185.20 · R$ 581.234 · 74 264 € (cents only below a thousand), in the configured currency, with the
-     * symbol and spaces where the language puts them.
-     */
     static String brl(double v) {
-        String symbol = currencySymbol();
-        if (Double.isNaN(v)) return symbol + "—";
-        return Ui.once("brl", v, () -> {
-            DecimalFormat f = (DecimalFormat) NumberFormat.getCurrencyInstance(locale());
-            DecimalFormatSymbols s = f.getDecimalFormatSymbols();
-            s.setCurrencySymbol(symbol.trim());   // our symbols: ICU would write "US$" outside the US
-            f.setDecimalFormatSymbols(s);
-            f.setMinimumFractionDigits(v >= 1000 ? 0 : 2);
-            f.setMaximumFractionDigits(v >= 1000 ? 0 : 2);
-            return f.format(v);
-        });
+        if (Double.isNaN(v)) return "₹ —";
+        long rounded = Math.round(v);
+        NumberFormat f = NumberFormat.getIntegerInstance(new Locale("en", "IN"));
+        return "₹ " + f.format(rounded);
+    }
+
+    static String formatQuote(int i, double v) {
+        if (i == 4) {
+            if (Double.isNaN(v)) return "$ —";
+            long rounded = Math.round(v);
+            return "$ " + NumberFormat.getIntegerInstance(Locale.US).format(rounded);
+        }
+        return brl(v);
     }
 
     /** The weather in words, from Open-Meteo's WMO code. */
@@ -394,17 +520,6 @@ final class HomeData {
     /** "H:24°  L:15°" (in Portuguese, "Máx. 24°  Mín. 15°"), with the given space between the two. */
     static String highLow(Weather wx, String space) {
         return Ui.trf("H:{max}", "max", degrees(wx.max)) + space + Ui.trf("L:{min}", "min", degrees(wx.min));
-    }
-
-    private static String currencySymbol() {
-        switch (inDollars ? "USD" : CURRENCY) {
-            case "USD": return "$";
-            case "BRL": return "R$ ";
-            case "EUR": return "€";
-            case "GBP": return "£";
-            case "JPY": return "¥";
-            default: return CURRENCY + " ";
-        }
     }
 
     /** Celsius or Fahrenheit (config.properties "temperature": C, F, or auto = Fahrenheit in the US). */

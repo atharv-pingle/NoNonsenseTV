@@ -56,7 +56,7 @@ final class HomeApps {
 
     static final int APP = 0, LIVE_TV = 1, INPUT = 2, ALL_APPS = 3, SETTINGS = 4, ANDROID_SETTINGS = 5;
     /** The "HDMI Inputs" button: opens the bottom drawer on the inputs (the home screen handles it). */
-    static final int INPUTS = 7;
+    static final int INPUTS = 7, WIFI = 8, BLUETOOTH = 9, AUDIO_OUT = 10;
     /** Image size of each card (16:9; on screen it shows up to ~330 px wide). */
     static final int TILE_W = 384, TILE_H = 216;
 
@@ -70,6 +70,7 @@ final class HomeApps {
         Bitmap logoDark;    // version for a light background (YouTube's white icon), if any
         float logoInk;      // fraction of the logo with ink (thin logos are drawn larger, with the same "weight")
         float logoScale = 1; // size tweak by eye (compact logos need more)
+        int accentColor = 0xFF24549A;
         boolean connected = true;
     }
 
@@ -80,6 +81,7 @@ final class HomeApps {
      * (YouTube); empty = the art's colors as they are. Last, a visual size tweak for the logo. Edit freely.
      */
     private static final String[][] SHELF = {
+        {"asptv", "ASP TV", "com.asptv.news", "E50914", "", "1"},
         {"netflix", "Netflix", "com.netflix.ninja", "E50914", "", "1"},
         {"youtube", "YouTube", "com.google.android.youtube.tv", "FF0033", "play", "1"},
         {"prime", "Prime Video", "com.amazon.amazonvideo.livingroom", "1A98FF", "tint", "0.96"},
@@ -96,7 +98,7 @@ final class HomeApps {
     };
     static final int MAX_SHELF = 8;
     /** Live TV apps of some brands (the antenna's channels open through the standard Android request first). */
-    static final String[] LIVE_TV_APPS = {"com.tcl.tv", "com.google.android.tv", "com.mediatek.wwtv.tvcenter", "com.sony.dtv.tvx",
+    static final String[] LIVE_TV_APPS = {"com.asptv.news", "com.tcl.tv", "com.google.android.tv", "com.mediatek.wwtv.tvcenter", "com.sony.dtv.tvx",
             "com.smartdevice.livetv", "com.mediatek.tv.oneworld.tvcenter"};
     /** Kept out of "All Apps" (only hidden, still installed). Add the ones your TV shows that you never use. */
     private static final Set<String> HIDDEN = new HashSet<>(java.util.Arrays.asList(
@@ -140,11 +142,13 @@ final class HomeApps {
                 it.key = pkg;
                 it.label = ri != null ? String.valueOf(ri.loadLabel(pm)) : pkg;
                 it.tile = appTile(c, null, pkg, 0);
+                it.accentColor = dominantColor(it.tile);
             } else {
                 it.key = d[0];
                 it.label = d[1];
+                it.accentColor = 0xFF000000 | Integer.parseInt(d[3], 16);
                 it.logo = shelfLogo(c, d[0], d[2], d[4], extract);
-                if (it.logo == null) it.tile = appTile(c, d[0], d[2], 0xFF000000 | Integer.parseInt(d[3], 16));
+                if (it.logo == null) it.tile = appTile(c, d[0], d[2], it.accentColor);
                 if (it.logo != null) it.logoInk = ink(it.logo);
                 it.logoDark = ownLogoCached(c, d[0] + "-dark");
                 it.logoScale = Float.parseFloat(d[5]);
@@ -152,6 +156,30 @@ final class HomeApps {
             items.add(it);
         }
         return items;
+    }
+
+    private static int dominantColor(Bitmap bmp) {
+        if (bmp == null) return 0xFF24549A;
+        int w = bmp.getWidth(), h = bmp.getHeight();
+        int best = 0xFF24549A;
+        float bestScore = -1f;
+        float[] hsv = new float[3];
+        for (int gy = 1; gy <= 5; gy++) {
+            int y = h * gy / 6;
+            for (int gx = 1; gx <= 5; gx++) {
+                int x = w * gx / 6;
+                int c = bmp.getPixel(x, y);
+                if ((c >>> 24) < 128) continue;
+                android.graphics.Color.colorToHSV(c, hsv);
+                // Prefer saturated, mid-to-bright brand colors over dark/grey/white
+                float score = hsv[1] * 2f + (hsv[2] > 0.2f && hsv[2] < 0.95f ? 0.5f : 0f);
+                if (score > bestScore && hsv[1] > 0.18f && hsv[2] > 0.15f) {
+                    bestScore = score;
+                    best = 0xFF000000 | (c & 0xFFFFFF);
+                }
+            }
+        }
+        return best;
     }
 
     private static String[] known(String pkg) {
@@ -219,6 +247,7 @@ final class HomeApps {
     static List<Item> drawerShortcuts() {
         List<Item> items = new ArrayList<>();
         items.add(shortcut(ALL_APPS, "all", Ui.tr("All Apps"), "apps"));
+        items.add(shortcut(AUDIO_OUT, "audio-out", "Audio Output", "bluetooth"));
         items.add(shortcut(SETTINGS, "settings", Ui.tr("Home Settings"), "settings"));
         items.add(shortcut(ANDROID_SETTINGS, "tv-settings", Ui.tr("TV Settings"), "tv_settings"));
         return items;
@@ -267,7 +296,7 @@ final class HomeApps {
         Map<String, String> devices = new HashMap<>();
         try {
             for (TvInputInfo info : tim.getTvInputList()) {
-                if (info.getType() != TvInputInfo.TYPE_HDMI) continue;
+                if (!isSupportedInput(info)) continue;
                 if (info.getParentId() == null) {
                     list.add(info);
                 } else {
@@ -298,11 +327,12 @@ final class HomeApps {
             } catch (RuntimeException ignored) {
             }
             String reported = devices.containsKey(info.getId()) ? devices.get(info.getId()) : "";
+            String fallbackName = inputTypeName(info.getType(), number);
             String label = custom != null && custom.length() > 0 ? custom.toString()
-                    : !reported.isEmpty() && state == TvInputManager.INPUT_STATE_CONNECTED ? reported : "HDMI " + number;
+                    : !reported.isEmpty() && state == TvInputManager.INPUT_STATE_CONNECTED ? reported : fallbackName;
             String symbol = state == TvInputManager.INPUT_STATE_CONNECTED || custom != null
                     ? deviceSymbol(label) : "hdmi";
-            Item it = shortcut(INPUT, "hdmi" + number, label, symbol);
+            Item it = shortcut(INPUT, inputKey(info.getType(), number), label, symbol);
             it.inputId = info.getId();
             it.number = String.valueOf(number);
             it.connected = state == TvInputManager.INPUT_STATE_CONNECTED;
@@ -310,6 +340,39 @@ final class HomeApps {
         }
         Collections.sort(out, (a, b) -> a.number.compareTo(b.number));
         return out;
+    }
+
+    private static boolean isSupportedInput(TvInputInfo info) {
+        switch (info.getType()) {
+            case TvInputInfo.TYPE_HDMI:
+            case TvInputInfo.TYPE_COMPONENT:
+            case TvInputInfo.TYPE_COMPOSITE:
+            case TvInputInfo.TYPE_DISPLAY_PORT:
+            case TvInputInfo.TYPE_VGA:
+            case TvInputInfo.TYPE_SVIDEO:
+            case TvInputInfo.TYPE_SCART:
+            case TvInputInfo.TYPE_DVI:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private static String inputTypeName(int type, int number) {
+        switch (type) {
+            case TvInputInfo.TYPE_COMPONENT: return "Component " + number;
+            case TvInputInfo.TYPE_COMPOSITE: return "AV / Composite";
+            case TvInputInfo.TYPE_DISPLAY_PORT: return "DisplayPort " + number;
+            case TvInputInfo.TYPE_VGA: return "VGA";
+            case TvInputInfo.TYPE_SVIDEO: return "S-Video";
+            case TvInputInfo.TYPE_SCART: return "SCART";
+            case TvInputInfo.TYPE_DVI: return "DVI";
+            default: return "HDMI " + number;
+        }
+    }
+
+    private static String inputKey(int type, int number) {
+        return (type == TvInputInfo.TYPE_HDMI ? "hdmi" : "in" + type + "_") + number;
     }
 
     /** Words in a device's name, by the icon they pick: a game console, a streaming box, a sound system, a TV box. */
@@ -390,13 +453,56 @@ final class HomeApps {
             case ANDROID_SETTINGS:
                 intent = new Intent(Settings.ACTION_SETTINGS);
                 break;
+            case WIFI:
+                ComponentName wifiComp = new ComponentName("com.android.tv.settings", "com.android.tv.settings.connectivity.NetworkActivity");
+                if (hasActivity(a.getPackageManager(), wifiComp)) {
+                    intent = new Intent().setComponent(wifiComp);
+                } else {
+                    intent = new Intent("android.settings.WIFI_SETTINGS");
+                }
+                break;
+            case BLUETOOTH:
+                ComponentName sliceComp = new ComponentName("com.android.tv.settings", "com.android.tv.settings.slice.SliceActivity");
+                if (hasActivity(a.getPackageManager(), sliceComp)) {
+                    intent = new Intent("android.settings.SLICE_SETTINGS")
+                            .setComponent(sliceComp)
+                            .putExtra("slice_uri", "content://com.android.tv.settings.bluetooth.sliceprovider/general");
+                } else {
+                    intent = new Intent("android.settings.SLICE_SETTINGS")
+                            .putExtra("slice_uri", "content://com.android.tv.settings.accessories.sliceprovider/general");
+                    if (a.getPackageManager().resolveActivity(intent, 0) == null) {
+                        intent = new Intent("android.settings.BLUETOOTH_SETTINGS");
+                    }
+                    if (a.getPackageManager().resolveActivity(intent, 0) == null) {
+                        intent = new Intent().setComponent(new ComponentName("com.android.tv.settings", "com.android.tv.settings.accessories.AddAccessoryActivity"));
+                    }
+                }
+                break;
+            case AUDIO_OUT: {
+                ComponentName soundComp = new ComponentName("com.android.tv.settings", "com.android.tv.settings.device.sound.SoundActivity");
+                if (hasActivity(a.getPackageManager(), soundComp)) {
+                    intent = new Intent().setComponent(soundComp);
+                } else {
+                    intent = new Intent(Settings.ACTION_SOUND_SETTINGS);
+                    if (a.getPackageManager().resolveActivity(intent, 0) == null) {
+                        intent = new Intent("android.settings.BLUETOOTH_SETTINGS");
+                    }
+                }
+                break;
+            }
             default:
                 return false;
         }
         if (intent == null) return false;
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        boolean isSidePanel = it.kind == ANDROID_SETTINGS || it.kind == WIFI || it.kind == BLUETOOTH || it.kind == AUDIO_OUT;
+        AppLog.w("opening " + it.label + " -> " + (intent.getComponent() != null ? intent.getComponent() : intent.getAction()));
         try {
-            a.startActivity(intent, ActivityOptions.makeScaleUpAnimation(from, x, y, Math.max(w, 1), Math.max(h, 1)).toBundle());
+            if (isSidePanel || from == null) {
+                a.startActivity(intent);
+            } else {
+                a.startActivity(intent, ActivityOptions.makeScaleUpAnimation(from, x, y, Math.max(w, 1), Math.max(h, 1)).toBundle());
+            }
             return true;
         } catch (ActivityNotFoundException | SecurityException e) {
             AppLog.w("couldn't open " + it.label + ": " + e.getMessage());
@@ -408,6 +514,19 @@ final class HomeApps {
             } catch (ActivityNotFoundException | SecurityException e2) {
                 return false;
             }
+        }
+    }
+
+    /** Opens the native TV settings side menu (e.g. from remote key or shortcut). */
+    static boolean openSettings(Activity a) {
+        return open(a, action(ANDROID_SETTINGS, "settings", Ui.tr("light|Settings"), "settings"), null, 0, 0, 0, 0);
+    }
+
+    private static boolean hasActivity(PackageManager pm, ComponentName cn) {
+        try {
+            return pm.getActivityInfo(cn, 0) != null;
+        } catch (PackageManager.NameNotFoundException e) {
+            return false;
         }
     }
 
@@ -773,12 +892,25 @@ final class HomeApps {
     private static synchronized Bitmap appTile(Context c, String key, String pkg, int brand) {
         String cacheKey = key != null ? key : pkg;
         if (TILES.containsKey(cacheKey)) return TILES.get(cacheKey);
-        Bitmap logo = key == null ? null : ownLogo(c, key);
-        Bitmap tile = logo != null ? logoTile(logo, brand) : bannerTile(c, pkg);
-        if (tile == null) tile = iconTile(c, pkg);
+        Bitmap tile = key == null ? null : ownTile(c, key);
+        if (tile == null) {
+            Bitmap logo = key == null ? null : ownLogo(c, key);
+            tile = logo != null ? logoTile(logo, brand) : bannerTile(c, pkg);
+            if (tile == null) tile = iconTile(c, pkg);
+        }
         tile.setHasMipMap(true);
         TILES.put(cacheKey, tile);
         return tile;
+    }
+
+    static Bitmap ownTile(Context c, String key) {
+        try (InputStream in = c.getAssets().open("tiles/" + key + ".png")) {
+            Bitmap b = BitmapFactory.decodeStream(in);
+            if (b != null) b.setHasMipMap(true);
+            return b;
+        } catch (IOException e) {
+            return null;
+        }
     }
 
     /** The app's official TV art (the Android TV banner), at the highest density the app has. */

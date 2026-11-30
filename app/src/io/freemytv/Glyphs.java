@@ -75,14 +75,17 @@ final class Glyphs {
         return Bitmap.createBitmap(b, left, 0, right - left + 1, h);
     }
 
-    private static final int[] IDS = {R.drawable.coin_btc, R.drawable.coin_eth, R.drawable.coin_sol, R.drawable.coin_usdt};
+    private static final int[] IDS = {R.drawable.coin_nifty, R.drawable.coin_banknifty, R.drawable.coin_gold, R.drawable.coin_silver, R.drawable.coin_nasdaq};
 
     private static int slot(String coin) {
         switch (coin) {
-            case "BTC": return 0;
-            case "ETH": return 1;
-            case "SOL": return 2;
-            default: return 3;
+            case "NIFTY": return 0;
+            case "BANKNIFTY":
+            case "BANK": return 1;
+            case "GOLD": return 2;
+            case "SILVER": return 3;
+            case "NASDAQ": return 4;
+            default: return 0;
         }
     }
 }

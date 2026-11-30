@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- NASDAQ ribbon N vector mark -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="32dp"
+    android:height="32dp"
+    android:viewportWidth="32"
+    android:viewportHeight="32">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M 2 27.5 L 8.5 11.2 C 9 9.8 10 9.2 11.5 9.2 H 15.5 C 14.2 9.2 13.4 9.9 12.8 11.2 L 6.8 27.5 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M 13.5 10.6 C 14 9.6 14.8 9.2 16 9.2 C 17.1 9.2 17.8 9.8 18.2 11 L 19.6 15.2 L 17.2 19.6 L 13.5 10.6 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M 14.5 22.8 H 17.8 C 19 22.8 19.8 22.1 20.4 20.8 L 26.8 4.5 H 31 L 24 21.4 C 23.4 22.8 22.4 23.5 20.9 23.5 H 16.2 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M 16.4 17.8 L 18.8 22.2 C 18.3 22.8 17.6 23.2 16.6 23.2 C 15.6 23.2 14.9 22.6 14.5 21.5 L 13 17.2 L 15.3 12.8 L 16.4 17.8 Z" />
+</vector>
