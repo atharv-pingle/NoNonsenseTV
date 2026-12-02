@@ -67,6 +67,8 @@ final class CoverFlowView implements CoverFlowCatalog.Listener {
     private float targetRowScroll = 0f;
     private float shuffleTimer = 0f;
     private float shufflePop = 0f;
+    private float shuffleStepAccum = 0f;
+    private int shuffleDisplayIdx = 0;
     private int shuffleTarget = 0;
     private int ambientColor = 0xFF2563EB;
     private boolean similarMode = false;
@@ -183,10 +185,21 @@ final class CoverFlowView implements CoverFlowCatalog.Listener {
         boolean moving = false;
         if (shuffleTimer > 0f) {
             shuffleTimer = Math.max(0f, shuffleTimer - dt);
+            shuffleStepAccum += dt;
+            if (shuffleStepAccum >= 0.065f && items.size() > 1) {
+                shuffleStepAccum = 0f;
+                int next = rng.nextInt(items.size());
+                if (next == shuffleDisplayIdx) next = (next + 1) % items.size();
+                shuffleDisplayIdx = next;
+                itemIndex = next;
+                click.move();
+            }
             moving = true;
             if (shuffleTimer == 0f) {
                 itemIndex = Math.max(0, Math.min(items.size() - 1, shuffleTarget));
+                shuffleDisplayIdx = itemIndex;
                 shufflePop = 1f;
+                click.open();
             }
         }
         if (shufflePop > 0f) {
@@ -423,13 +436,14 @@ final class CoverFlowView implements CoverFlowCatalog.Listener {
                 targetRowScroll = 0f;
                 reload();
                 break;
-            case 3: // Random Pick with lightweight shuffle glide
+            case 3: // Random Pick with visible roulette shuffle animation
                 if (items.size() > 1) {
                     int n = itemIndex;
                     while (n == itemIndex) n = rng.nextInt(items.size());
                     shuffleTarget = n;
-                    itemIndex = n;
-                    shuffleTimer = 0.40f;
+                    shuffleDisplayIdx = itemIndex;
+                    shuffleStepAccum = 0f;
+                    shuffleTimer = 0.48f;
                 }
                 if (inFull) fullSubZone = FULL_FLOW;
                 else rowSubZone = ROW_CARDS;
@@ -573,16 +587,16 @@ final class CoverFlowView implements CoverFlowCatalog.Listener {
     }
 
     private void launchTrailer(CoverFlowCatalog.Item cur) {
-        String q = Uri.encode(cur.title + " " + cur.year + " official trailer");
-        String url = "https://www.youtube.com/results?search_query=" + q;
-        PackageManager pm = activity.getPackageManager();
-        String[] ytPkgs = {"com.google.android.youtube.tv", "com.ycngmn.notubetv"};
-        for (String pkg : ytPkgs) {
-            if (HomeApps.launchIntent(pm, pkg) != null && launchUri(url, pkg)) return;
-        }
-        try {
-            activity.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-        } catch (Exception ignored) {}
+        catalog.resolveTrailerUrl(cur, url -> {
+            PackageManager pm = activity.getPackageManager();
+            String[] ytPkgs = {"com.google.android.youtube.tv", "com.ycngmn.notubetv"};
+            for (String pkg : ytPkgs) {
+                if (HomeApps.launchIntent(pm, pkg) != null && launchUri(url, pkg)) return;
+            }
+            try {
+                activity.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            } catch (Exception ignored) {}
+        });
     }
 
     // MARK: - Drawing: In-Launcher Row (inside Down Drawer)
@@ -613,15 +627,13 @@ final class CoverFlowView implements CoverFlowCatalog.Listener {
         if (targetX - targetRowScroll < 0) targetRowScroll = targetX;
         if (Math.abs(targetRowScroll - rowScroll) < 0.5f) rowScroll = targetRowScroll;
 
-        // Lightweight shuffle indicator: sweeps highlight across posters while gliding
-        int displayIdx = itemIndex;
-        if (shuffleTimer > 0f && !items.isEmpty()) {
-            int sweep = Math.round(rowScroll / (cardW + gap));
-            displayIdx = Math.max(0, Math.min(items.size() - 1, sweep));
-        }
+        // Lightweight shuffle indicator: sweeps highlight visibly across posters
+        int displayIdx = (shuffleTimer > 0f && !items.isEmpty())
+                ? Math.max(0, Math.min(items.size() - 1, shuffleDisplayIdx))
+                : itemIndex;
 
         c.save();
-        c.clipRect(left - 14 * k, rowTop - 16 * k, right + 14 * k, rowTop + cardH + 18 * k);
+        c.clipRect(left - 18 * k, rowTop - 20 * k, right + 18 * k, rowTop + cardH + 20 * k);
         for (int i = 0; i < items.size(); i++) {
             float cx = left + i * (cardW + gap) - rowScroll;
             if (cx + cardW < left - 24 * k || cx > right + 24 * k) continue;
@@ -630,8 +642,8 @@ final class CoverFlowView implements CoverFlowCatalog.Listener {
         }
         c.restore();
 
-        if (itemIndex < 0 || itemIndex >= items.size()) return;
-        // Clean focused title + dual ratings + runtime line below row
+        // Only show movie title & ratings when focus is actually on a movie poster
+        if (!rowFocused || rowSubZone != ROW_CARDS || displayIdx < 0 || displayIdx >= items.size()) return;
         CoverFlowCatalog.Item cur = items.get(displayIdx);
         float fy = rowTop + cardH + 38 * k;
         titlePaint.setTextSize(26 * k);
@@ -656,7 +668,7 @@ final class CoverFlowView implements CoverFlowCatalog.Listener {
     }
 
     private void drawLauncherPoster(Canvas c, CoverFlowCatalog.Item item, float x, float y, float w, float h, boolean focused, float k) {
-        float sc = focused ? (1.07f + (shufflePop > 0f ? 0.05f * (float) Math.sin(shufflePop * Math.PI) : 0f)) : 1f;
+        float sc = focused ? (1.13f + (shufflePop > 0f ? 0.05f * (float) Math.sin(shufflePop * Math.PI) : 0f)) : 1f;
         float cx = x + w / 2f, cy = y + h / 2f;
         float r = 14 * k;
 
@@ -677,42 +689,8 @@ final class CoverFlowView implements CoverFlowCatalog.Listener {
                     x + 10 * k, y + h * 0.5f, subPaint);
         }
 
-        // IMDb + RT pills at top (zero allocation)
-        badgePaint.setTextSize(14 * k);
-        badgePaint.setTextAlign(Paint.Align.CENTER);
-        String rStr = "★ " + item.rating;
-        float rw = badgePaint.measureText(rStr) + 16 * k;
-        badgeRect.set(x + 8 * k, y + 8 * k, x + 8 * k + rw, y + 30 * k);
-        fill.setColor(0xB8000000);
-        c.drawRoundRect(badgeRect, 10 * k, 10 * k, fill);
-        badgePaint.setColor(0xFFFBBF24);
-        c.drawText(rStr, badgeRect.centerX(), badgeRect.centerY() + Ui.halfCap(badgePaint), badgePaint);
-
-        if (item.tomato >= 0) {
-            String rtStr = item.tomato + "%";
-            float rtw = badgePaint.measureText(rtStr) + 14 * k;
-            badgeRect.set(x + w - 8 * k - rtw, y + 8 * k, x + w - 8 * k, y + 30 * k);
-            fill.setColor(0xB8000000);
-            c.drawRoundRect(badgeRect, 10 * k, 10 * k, fill);
-            badgePaint.setColor(0xFFFB7185);
-            c.drawText(rtStr, badgeRect.centerX(), badgeRect.centerY() + Ui.halfCap(badgePaint), badgePaint);
-        }
-
-        // Primary streaming app badge at bottom-left if available
-        if (!item.offers.isEmpty()) {
-            String app = item.offers.get(0).appName;
-            if (app.contains("Prime")) app = "Prime";
-            else if (app.contains("Hotstar")) app = "Hotstar";
-            float aw = badgePaint.measureText(app) + 16 * k;
-            badgeRect.set(x + 8 * k, y + h - 30 * k, x + 8 * k + aw, y + h - 8 * k);
-            fill.setColor(0xCC111113);
-            c.drawRoundRect(badgeRect, 8 * k, 8 * k, fill);
-            badgePaint.setColor(0xFFFFFFFF);
-            c.drawText(app, badgeRect.centerX(), badgeRect.centerY() + Ui.halfCap(badgePaint), badgePaint);
-        }
-
-        border.setStrokeWidth(focused ? 3.5f * k : 1.2f * k);
-        border.setColor(focused ? 0xFFFFFFFF : 0x26FFFFFF);
+        border.setStrokeWidth(focused ? 4.0f * k : 1.2f * k);
+        border.setColor(focused ? 0xFFFFFFFF : 0x22FFFFFF);
         c.drawRoundRect(rect, r, r, border);
         c.restore();
     }
@@ -898,30 +876,16 @@ final class CoverFlowView implements CoverFlowCatalog.Listener {
             c.restore();
         }
 
-        c.save();
-        clip.reset();
-        clip.addRoundRect(rect, radius, radius, Path.Direction.CW);
-        c.clipPath(clip);
         if (bmp != null) {
             imgPaint.setAlpha(Math.round(255 * alpha));
             c.drawBitmap(bmp, null, rect, imgPaint);
         } else {
             fill.setColor(Ui.alpha(item.accent, alpha));
-            c.drawRect(rect, fill);
+            c.drawRoundRect(rect, radius, radius, fill);
         }
-        badgePaint.setTextSize(17 * k);
-        badgePaint.setTextAlign(Paint.Align.CENTER);
-        String rText = "★ " + item.rating + (item.tomato >= 0 ? "  🍅 " + item.tomato + "%" : "");
-        float rw = badgePaint.measureText(rText) + 22 * k;
-        RectF br = new RectF(12 * k, 12 * k, 12 * k + rw, 38 * k);
-        fill.setColor(Ui.alpha(0xFF000000, 0.72f * alpha));
-        c.drawRoundRect(br, 13 * k, 13 * k, fill);
-        badgePaint.setColor(Ui.alpha(0xFFFBBF24, alpha));
-        c.drawText(rText, br.centerX(), br.centerY() + Ui.halfCap(badgePaint), badgePaint);
-        c.restore();
 
-        border.setStrokeWidth((abs < 0.35f && fullSubZone == FULL_FLOW) ? 3.5f * k : 1.5f * k);
-        border.setColor((abs < 0.35f && fullSubZone == FULL_FLOW) ? 0xEEFFFFFF : Ui.alpha(0xFFFFFFFF, 0.20f * alpha));
+        border.setStrokeWidth((abs < 0.35f && fullSubZone == FULL_FLOW) ? 4.0f * k : 1.5f * k);
+        border.setColor((abs < 0.35f && fullSubZone == FULL_FLOW) ? 0xFFFFFFFF : Ui.alpha(0xFFFFFFFF, 0.20f * alpha));
         c.drawRoundRect(rect, radius, radius, border);
         c.restore();
     }

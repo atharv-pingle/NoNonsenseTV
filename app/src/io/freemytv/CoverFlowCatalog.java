@@ -194,7 +194,7 @@ final class CoverFlowCatalog {
             if ("Marathi".equals(lang)) {
                 out = fetchMarathi(minScore);
             } else {
-                out = queryJustWatch(genre, lang, mediaType, minScore, 20, null);
+                out = queryJustWatch(genre, lang, mediaType, minScore, 40, null);
             }
             if (!out.isEmpty()) {
                 memory.put(key, out);
@@ -384,7 +384,7 @@ final class CoverFlowCatalog {
             opts.inJustDecodeBounds = true;
             BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
             int sample = 1;
-            while (opts.outWidth / sample > 240 || opts.outHeight / sample > 360) sample *= 2;
+            while (opts.outWidth / sample > 592 || opts.outHeight / sample > 844) sample *= 2;
             opts.inJustDecodeBounds = false;
             opts.inSampleSize = sample;
             Bitmap raw = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
@@ -394,6 +394,46 @@ final class CoverFlowCatalog {
         } finally {
             if (c != null) c.disconnect();
         }
+    }
+
+    /** Resolves the direct official YouTube trailer watch URL on a background thread (NewPipe/yt-dlp style). */
+    void resolveTrailerUrl(Item item, java.util.function.Consumer<String> cb) {
+        String q = android.net.Uri.encode(item.title + " " + item.year + " official trailer");
+        String searchUrl = "https://www.youtube.com/results?search_query=" + q;
+        io.execute(() -> {
+            String watchUrl = searchUrl;
+            HttpURLConnection c = null;
+            try {
+                c = (HttpURLConnection) new URL(searchUrl).openConnection();
+                c.setConnectTimeout(5000);
+                c.setReadTimeout(5000);
+                c.setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36");
+                if (c.getResponseCode() == 200) {
+                    StringBuilder sb = new StringBuilder();
+                    try (java.io.BufferedReader br = new java.io.BufferedReader(
+                            new java.io.InputStreamReader(c.getInputStream(), StandardCharsets.UTF_8))) {
+                        String line;
+                        int total = 0;
+                        while ((line = br.readLine()) != null && total < 250000) {
+                            int idx = line.indexOf("\"videoId\":\"");
+                            if (idx >= 0 && idx + 22 <= line.length()) {
+                                String vid = line.substring(idx + 11, idx + 22);
+                                if (vid.matches("[A-Za-z0-9_-]{11}")) {
+                                    watchUrl = "https://www.youtube.com/watch?v=" + vid;
+                                    break;
+                                }
+                            }
+                            total += line.length();
+                        }
+                    }
+                }
+            } catch (Exception ignored) {
+            } finally {
+                if (c != null) c.disconnect();
+            }
+            String finalUrl = watchUrl;
+            main.post(() -> cb.accept(finalUrl));
+        });
     }
 
     private static Bitmap roundPoster(Bitmap src) {
