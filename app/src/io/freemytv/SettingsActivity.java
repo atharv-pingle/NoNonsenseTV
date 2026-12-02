@@ -113,8 +113,8 @@ public class SettingsActivity extends Activity {
     }
 
     static final class SettingsView extends View implements Choreographer.FrameCallback {
-        private static final int MAIN = 0, HOME_CHOICE = 1, HOME_SETTINGS = 2, REMOTE_KEYS = 3, PICKER = 4, SHELF_EDIT = 5;
-        private static final float LIST_ROW_H = 50, LIST_ROW_GAP = 4;
+        private static final int MAIN = 0, HOME_CHOICE = 1, HOME_SETTINGS = 2, REMOTE_KEYS = 3, PICKER = 4, SHELF_EDIT = 5, GENRES_EDIT = 6;
+        private static final float LIST_ROW_H = 44, LIST_ROW_GAP = 4;
         private static final int PICK_VISIBLE = 9;
         private static final float LIST_X = 1000, LIST_R = 1824, LIST_TOP = 186, ROW_H = 74, ROW_GAP = 8, CHOICE_H = 104;
         private static final int AMBER = 0xFFFFC266, INK = 0xFF1C1C1E;
@@ -335,6 +335,7 @@ public class SettingsActivity extends Activity {
                 case MAIN: return 6;
                 case HOME_CHOICE: return 2;
                 case HOME_SETTINGS: return settingLabels().length;
+                case GENRES_EDIT: return CoverFlowCatalog.ALL_GENRES.length;
                 case PICKER: return Math.min(PICK_VISIBLE, pickLabels.size());
                 case SHELF_EDIT: return Math.min(PICK_VISIBLE, shelfRows.size());
                 default: return Prefs.KEYS.length;
@@ -365,7 +366,7 @@ public class SettingsActivity extends Activity {
             c.drawText(Ui.tr("Your TV's home screen and screensaver"), cx, 660 * k, subtitle);
             c.drawText(versionName(getContext()), cx, 704 * k, version);
 
-            if (screen == MAIN) drawMain(c, seconds); else if (screen == HOME_CHOICE) drawChoice(c); else if (screen == PICKER) drawPicker(c); else if (screen == SHELF_EDIT) drawShelfEditor(c); else drawList(c);
+            if (screen == MAIN) drawMain(c, seconds); else if (screen == HOME_CHOICE) drawChoice(c); else if (screen == PICKER) drawPicker(c); else if (screen == SHELF_EDIT) drawShelfEditor(c); else if (screen == GENRES_EDIT) drawGenresEditor(c); else drawList(c);
         }
 
         private void drawMain(Canvas c, float seconds) {
@@ -604,6 +605,9 @@ public class SettingsActivity extends Activity {
                             if (screen == PICKER && (pickFor == PICK_CITY || pickFor == PICK_LANGUAGE)) {
                                 focus = pickFor == PICK_CITY ? CITY_ROW : 0;
                                 screen = HOME_SETTINGS;
+                            } else if (screen == GENRES_EDIT) {
+                                focus = COIN_ROWS + HomeData.COIN_NAMES.length + 4;
+                                screen = HOME_SETTINGS;
                             } else if (screen == PICKER) {
                                 focus = pickFor - 1;
                                 screen = REMOTE_KEYS;
@@ -645,6 +649,8 @@ public class SettingsActivity extends Activity {
             l.add("Couch Scenes");
             l.add("Weather Effects");
             l.add("OLED Black Mode");
+            l.add("Min IMDb Rating");
+            l.add("Pick Categories");
             return l.toArray(new String[0]);
         }
 
@@ -667,6 +673,8 @@ public class SettingsActivity extends Activity {
             v[coinEnd] = onOff(Prefs.scenes());
             v[coinEnd + 1] = onOff(Prefs.weatherFx());
             v[coinEnd + 2] = onOff(Prefs.oled());
+            v[coinEnd + 3] = String.format(java.util.Locale.US, "%.1f+", Prefs.minRating());
+            v[coinEnd + 4] = Prefs.activeGenres().size() + " selected  ›";
             return v;
         }
 
@@ -751,6 +759,18 @@ public class SettingsActivity extends Activity {
                     if (focus == coinEnd) Prefs.setScenes(!Prefs.scenes());
                     else if (focus == coinEnd + 1) Prefs.setWeatherFx(!Prefs.weatherFx());
                     else if (focus == coinEnd + 2) Prefs.setOled(!Prefs.oled());
+                    else if (focus == coinEnd + 3) {
+                        double[] ratings = {7.0, 7.5, 8.0, 8.5};
+                        double cur = Prefs.minRating();
+                        int idx = 1;
+                        for (int r = 0; r < ratings.length; r++) if (Math.abs(ratings[r] - cur) < 0.05) idx = r;
+                        Prefs.setMinRating(ratings[(idx + dir + ratings.length) % ratings.length]);
+                    } else if (focus == coinEnd + 4) {
+                        focus = 0;
+                        screen = GENRES_EDIT;
+                        invalidate();
+                        return;
+                    }
                     else if (Prefs.quotes()) Prefs.setCoin(focus - COIN_ROWS, !Prefs.coin(focus - COIN_ROWS));
                     else return;
                     break;
@@ -873,6 +893,21 @@ public class SettingsActivity extends Activity {
             shelfOrder.remove(at);
             shelfOrder.add(to, pkg);
             refreshShelfRows(pkg);
+        }
+
+        private void drawGenresEditor(Canvas c) {
+            Paint heading = Ui.text(Ui.displaySemibold, 34 * k, 0xFFFFFFFF);
+            c.drawText("Pick Categories", LIST_X * k + 30 * k, (LIST_TOP - 24) * k, heading);
+            for (int i = 0; i < CoverFlowCatalog.ALL_GENRES.length; i++) {
+                float y = (LIST_TOP + 20 + i * (LIST_ROW_H + LIST_ROW_GAP)) * k;
+                rowRect.set(LIST_X * k, y, LIST_R * k, y + LIST_ROW_H * k);
+                float f = drawRowBackground(c, i);
+                rowLabel.setColor(blend(0xF2FFFFFF, INK, f));
+                rowValue.setColor(blend(0xB3FFFFFF, 0xB31C1C1E, f));
+                float base = rowRect.centerY() + Ui.halfCap(rowLabel);
+                c.drawText(CoverFlowCatalog.ALL_GENRES[i], rowRect.left + 30 * k, base, rowLabel);
+                c.drawText(onOff(Prefs.genre(i)), rowRect.right - 30 * k, base, rowValue);
+            }
         }
 
         private void drawShelfEditor(Canvas c) {
@@ -1002,6 +1037,10 @@ public class SettingsActivity extends Activity {
                 Prefs.setKeyApp(Prefs.KEYS[pickFor - 1], appPkgs.get(at));
                 focus = pickFor - 1;
                 screen = REMOTE_KEYS;
+            } else if (screen == GENRES_EDIT) {
+                Prefs.setGenre(focus, !Prefs.genre(focus));
+                invalidate();
+                return;
             } else if (screen == SHELF_EDIT) {
                 toggleShelfApp();
                 invalidate();

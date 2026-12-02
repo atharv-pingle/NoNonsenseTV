@@ -107,6 +107,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     private final Activity activity;
     private final Scene scene = new Scene();
     private final CouchScenes couchScenes;
+    private final CoverFlowView coverFlow;
     private final HomeData data;
     private final Recs recs;
     private final Click click;
@@ -387,6 +388,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         tiles = new Layer(a, TILES);
         drawerLayer = new Layer(a, DRAWER);
         sheetLayer = new Layer(a, SHEET);
+        coverFlow = new CoverFlowView(a, click, () -> sheetLayer.invalidate());
         toastLayer = new Layer(a, TOAST);
         // Hardware layers on the GPU: only the one that changed is redrawn; moving, fading and scaling stay cheap.
         // Not on Android 8 to 11: on older GPUs (a Mi Box 3's Mali-450) redrawing and compositing a big layer on every
@@ -694,6 +696,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         boolean sceneMoving = scenicMode() && couchScenes.tick(up);
         boolean fxMoving = scenicMode() && couchScenes.isWeatherFxActive(data.weather.code);
         boolean ambientMoving = stepAmbient(dt);
+        boolean cfMoving = coverFlow.step(dt);
 
         if (drawerMoving || sheetMoving || motionDirty) updateMotion();
         // Opening and closing the drawer only moves the cached layers: redrawing the glass on every frame made the TV
@@ -704,7 +707,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         if (statusMoving || statusDirty || bgFading) status.invalidate();
         if (heroMoving || heroDirty || heroFading) heroLayer.invalidate();
         if (drawerItemsMoving || drawerDirty || bgFading) drawerLayer.invalidate();
-        if (gridMoving || gridDirty) sheetLayer.invalidate();
+        if (gridMoving || gridDirty || cfMoving) sheetLayer.invalidate();
         if (drawerMoving || bgFading || sceneMoving || fxMoving || ambientMoving) sky.invalidate();
         if (bgFading || (drawerWasMoving && !drawerMoving)) platter.invalidate();
         drawerWasMoving = drawerMoving;
@@ -731,7 +734,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
 
         // Busy: something is moving, or the sheet or the drawer is open.
         boolean busy = tilesMoving || statusMoving || heroMoving || drawerItemsMoving || gridMoving || drawerMoving
-                || sheetMoving || toastFading || heroFading || bgFading || nightMoving || sceneMoving || fxMoving || ambientMoving
+                || sheetMoving || toastFading || heroFading || bgFading || nightMoving || sceneMoving || fxMoving || ambientMoving || cfMoving || coverFlow.isOpen()
                 || sheetOpen || sheet.value > 0.001f || drawerOpen || drawer.value > 0.001f || toast != null || !toasts.isEmpty();
         idle = !busy;
         if (busy) Choreographer.getInstance().postFrameCallback(this);
@@ -766,9 +769,10 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         drawerLayer.setTranslationY((1 - d) * shift);
         drawerLayer.setAlpha(da);
         drawerLayer.setVisibility(da > 0.002f ? VISIBLE : INVISIBLE);
-        sheetLayer.setVisibility(s > 0.001f || sheetOpen ? VISIBLE : INVISIBLE);
-        sheetLayer.setAlpha(s);
-        float scale = 1.04f - 0.04f * s;
+        boolean cf = coverFlow.isOpen();
+        sheetLayer.setVisibility(s > 0.001f || sheetOpen || cf ? VISIBLE : INVISIBLE);
+        sheetLayer.setAlpha(cf ? 1f : s);
+        float scale = cf ? 1f : (1.04f - 0.04f * s);
         sheetLayer.setScaleX(scale);
         sheetLayer.setScaleY(scale);
     }
@@ -1913,6 +1917,10 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     }
 
     private void drawSheet(Canvas c) {
+        if (coverFlow.isOpen()) {
+            coverFlow.draw(c, w, h, k);
+            return;
+        }
         c.drawColor(0xA8000000);
         float shift = scroll.value * GRID_ROW * k;
         c.drawText(Ui.tr("All Apps"), w / 2f, 124 * k - shift, sheetTitle);
@@ -2084,6 +2092,14 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     boolean onKey(KeyEvent e) {
         wake();
         boolean down = e.getAction() == KeyEvent.ACTION_DOWN;
+        if (coverFlow.isOpen()) {
+            if (down) {
+                coverFlow.onKeyDown(e.getKeyCode(), this::openDrawer);
+                if (!coverFlow.isOpen()) updateMotion();
+                wake();
+            }
+            return true;
+        }
         if (reordering) return reorderKey(e, down);
         int code = e.getKeyCode();
         if (down && code != KeyEvent.KEYCODE_DPAD_CENTER && code != KeyEvent.KEYCODE_ENTER
@@ -2178,8 +2194,10 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                         return;
                     }
                 } else {
-                    if (drawerItems.isEmpty()) return;
-                    openDrawer();
+                    coverFlow.open();
+                    updateMotion();
+                    sheetLayer.invalidate();
+                    wake();
                 }
                 break;
             case Z_HERO:

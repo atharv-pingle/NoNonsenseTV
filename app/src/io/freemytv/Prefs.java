@@ -125,6 +125,32 @@ final class Prefs {
     static boolean oled() { return sp().getBoolean("oled", false); }
     static void setOled(boolean on) { put("oled", on); }
 
+    static String mediaType() {
+        String v = sp().getString("cf_media", "both");
+        return "movie".equals(v) || "series".equals(v) ? v : "both";
+    }
+    static void setMediaType(String v) { put("cf_media", v); }
+
+    static double minRating() {
+        try { return Double.parseDouble(sp().getString("cf_min_rating", "7.5")); }
+        catch (Exception e) { return 7.5; }
+    }
+    static void setMinRating(double r) { put("cf_min_rating", String.format(Locale.US, "%.1f", r)); }
+
+    static boolean genre(int i) {
+        return sp().getBoolean("cf_genre_" + i, i < 6);
+    }
+    static void setGenre(int i, boolean on) { put("cf_genre_" + i, on); }
+
+    static List<String> activeGenres() {
+        List<String> out = new ArrayList<>();
+        for (int i = 0; i < CoverFlowCatalog.ALL_GENRES.length; i++) {
+            if (genre(i)) out.add(CoverFlowCatalog.ALL_GENRES[i]);
+        }
+        if (out.isEmpty()) out.add(CoverFlowCatalog.ALL_GENRES[0]);
+        return out;
+    }
+
     static boolean quotes() { return sp().getBoolean("quotes", Config.SHOW_CRYPTO); }
     static void setQuotes(boolean on) { put("quotes", on); }
 

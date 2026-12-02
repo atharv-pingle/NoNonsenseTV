@@ -1,0 +1,68 @@
+name: Build & Release No Nonsense TV
+
+on:
+  push:
+    branches: [ main ]
+    paths-ignore:
+      - 'README.md'
+      - '.github/preview.png'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install Android SDK Build-Tools 34 & Platform 34
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;34.0.0" "platforms;android-34" > /dev/null
+
+      - name: Bump version for this build
+        id: ver
+        run: |
+          VC=$((GITHUB_RUN_NUMBER + 1))
+          VN="1.0.${GITHUB_RUN_NUMBER}"
+          sed -i "s/android:versionCode=\"[0-9]*\"/android:versionCode=\"${VC}\"/" app/AndroidManifest.xml
+          sed -i "s/android:versionName=\"[^\"]*\"/android:versionName=\"${VN}\"/" app/AndroidManifest.xml
+          echo "code=${VC}" >> "$GITHUB_OUTPUT"
+          echo "name=${VN}" >> "$GITHUB_OUTPUT"
+
+      - name: Prepare default config.properties
+        run: |
+          if [ ! -f config.properties ]; then
+            cat > config.properties <<EOF
+          tmdb_region=IN
+          latitude=17.5279
+          longitude=74.2068
+          city=Wathar Kiroli
+          language=auto
+          show_crypto=true
+          currency=USD
+          temperature=C
+          EOF
+          fi
+
+      - name: Build APK
+        run: |
+          chmod +x build.sh
+          ./build.sh
+          cp FreeMyTV.apk NoNonsenseTV.apk
+          cp FreeMyTV.apk "NoNonsenseTV-v${{ steps.ver.outputs.name }}.apk"
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="v${{ steps.ver.outputs.name }}"
+          gh release create "$TAG" NoNonsenseTV.apk "NoNonsenseTV-v${{ steps.ver.outputs.name }}.apk" \
+            --title "No Nonsense TV ${TAG}" \
+            --notes "Automated build ${TAG} (versionCode ${{ steps.ver.outputs.code }})."
