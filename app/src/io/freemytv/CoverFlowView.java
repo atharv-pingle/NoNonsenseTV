@@ -46,9 +46,14 @@ final class CoverFlowView implements CoverFlowCatalog.Listener {
     private final Click click;
     private final Random rng = new Random();
 
+    // Selector modal modes (Netflix-style)
+    private static final int SEL_NONE = 0, SEL_GENRE = 1, SEL_LANG = 2;
+
     private boolean fullOpen = false;
     private boolean actionOpen = false;
     private boolean rowFocused = false;
+    private int selectorMode = SEL_NONE;
+    private int selectorIndex = 0;
     private int rowSubZone = ROW_CARDS;
     private int fullSubZone = FULL_FLOW;
     private int controlIndex = 0; // 0=Genre, 1=Lang, 2=Type, 3=Random, 4=FullView/Close
@@ -59,6 +64,10 @@ final class CoverFlowView implements CoverFlowCatalog.Listener {
 
     private float smoothPos = 0f;
     private float rowScroll = 0f;
+    private float targetRowScroll = 0f;
+    private float shuffleTimer = 0f;
+    private float shufflePop = 0f;
+    private int shuffleTarget = 0;
     private int ambientColor = 0xFF2563EB;
     private boolean similarMode = false;
     private String similarTitle = "";
@@ -78,7 +87,11 @@ final class CoverFlowView implements CoverFlowCatalog.Listener {
     private final TextPaint subPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
     private final TextPaint badgePaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
     private final RectF rect = new RectF();
+    private final RectF badgeRect = new RectF();
     private final Path clip = new Path();
+    private RadialGradient cachedGlow = null;
+    private int cachedGlowColor = 0;
+    private int cachedGlowW = 0, cachedGlowH = 0;
 
     CoverFlowView(Activity activity, Click click, Runnable invalidate) {
         this.activity = activity;
@@ -107,6 +120,10 @@ final class CoverFlowView implements CoverFlowCatalog.Listener {
         return actionOpen;
     }
 
+    boolean isSelectorOpen() {
+        return selectorMode != SEL_NONE;
+    }
+
     int focusedAccent() {
         return ambientColor;
     }
@@ -116,6 +133,9 @@ final class CoverFlowView implements CoverFlowCatalog.Listener {
         if (focused) {
             rowSubZone = ROW_CARDS;
             if (items.isEmpty()) reload();
+        } else {
+            selectorMode = SEL_NONE;
+            actionOpen = false;
         }
         invalidate.run();
     }
@@ -130,17 +150,26 @@ final class CoverFlowView implements CoverFlowCatalog.Listener {
     void closeFull() {
         fullOpen = false;
         actionOpen = false;
+        selectorMode = SEL_NONE;
         invalidate.run();
     }
 
     void reload() {
         if (similarMode) return;
         genres = Prefs.activeGenres();
-        if (genreIndex >= genres.size()) genreIndex = 0;
+        if (genres.isEmpty()) {
+            items = new ArrayList<>();
+            itemIndex = 0;
+            smoothPos = 0f;
+            return;
+        }
+        if (genreIndex < 0 || genreIndex >= genres.size()) genreIndex = 0;
+        if (langIndex < 0 || langIndex >= CoverFlowCatalog.ALL_LANGS.length) langIndex = 0;
         String g = genres.get(genreIndex);
         String lang = CoverFlowCatalog.ALL_LANGS[langIndex];
         items = catalog.items(g, lang, Prefs.mediaType(), Prefs.minRating());
-        if (itemIndex >= items.size()) itemIndex = Math.max(0, items.size() - 1);
+        if (items.isEmpty()) itemIndex = 0;
+        else if (itemIndex >= items.size()) itemIndex = items.size() - 1;
         smoothPos = itemIndex;
     }
 
@@ -152,6 +181,18 @@ final class CoverFlowView implements CoverFlowCatalog.Listener {
 
     boolean step(float dt) {
         boolean moving = false;
+        if (shuffleTimer > 0f) {
+            shuffleTimer = Math.max(0f, shuffleTimer - dt);
+            moving = true;
+            if (shuffleTimer == 0f) {
+                itemIndex = Math.max(0, Math.min(items.size() - 1, shuffleTarget));
+                shufflePop = 1f;
+            }
+        }
+        if (shufflePop > 0f) {
+            shufflePop = Math.max(0f, shufflePop - dt * 4.5f);
+            moving = true;
+        }
         float diff = itemIndex - smoothPos;
         if (Math.abs(diff) > 0.005f) {
             smoothPos += diff * Math.min(1f, dt * 11f);
@@ -159,7 +200,15 @@ final class CoverFlowView implements CoverFlowCatalog.Listener {
         } else {
             smoothPos = itemIndex;
         }
-        int targetColor = (!items.isEmpty() && itemIndex < items.size()) ? items.get(itemIndex).accent : 0xFF2563EB;
+        float sDiff = targetRowScroll - rowScroll;
+        if (Math.abs(sDiff) > 0.5f) {
+            rowScroll += sDiff * Math.min(1f, dt * 15f);
+            moving = true;
+        } else {
+            rowScroll = targetRowScroll;
+        }
+        int targetColor = (!items.isEmpty() && itemIndex >= 0 && itemIndex < items.size())
+                ? items.get(itemIndex).accent : 0xFF2563EB;
         if (ambientColor != targetColor) {
             ambientColor = mixColor(ambientColor, targetColor, Math.min(1f, dt * 7f));
             moving = true;
@@ -167,8 +216,11 @@ final class CoverFlowView implements CoverFlowCatalog.Listener {
         return moving;
     }
 
-    /** Handles D-Pad input when either Full View, Action Modal, or In-Launcher Row is focused. */
+    /** Handles D-Pad input when Full View, Selector, Action Modal, or In-Launcher Row is focused. */
     boolean onKeyDown(int keyCode, Runnable backToInputsCallback) {
+        if (selectorMode != SEL_NONE) {
+            return handleSelectorKey(keyCode);
+        }
         if (actionOpen) {
             return handleActionKey(keyCode);
         }
@@ -179,6 +231,42 @@ final class CoverFlowView implements CoverFlowCatalog.Listener {
             return handleRowKey(keyCode, backToInputsCallback);
         }
         return false;
+    }
+
+    private boolean handleSelectorKey(int keyCode) {
+        int count = (selectorMode == SEL_GENRE) ? genres.size() : CoverFlowCatalog.ALL_LANGS.length;
+        switch (keyCode) {
+            case KeyEvent.KEYCODE_BACK:
+                click.move();
+                selectorMode = SEL_NONE;
+                invalidate.run();
+                return true;
+            case KeyEvent.KEYCODE_DPAD_UP:
+                if (selectorIndex > 0) { selectorIndex--; click.move(); invalidate.run(); }
+                return true;
+            case KeyEvent.KEYCODE_DPAD_DOWN:
+                if (selectorIndex + 1 < count) { selectorIndex++; click.move(); invalidate.run(); }
+                return true;
+            case KeyEvent.KEYCODE_DPAD_CENTER:
+            case KeyEvent.KEYCODE_ENTER:
+            case KeyEvent.KEYCODE_NUMPAD_ENTER:
+                click.open();
+                if (selectorMode == SEL_GENRE && selectorIndex >= 0 && selectorIndex < genres.size()) {
+                    genreIndex = selectorIndex;
+                } else if (selectorMode == SEL_LANG && selectorIndex >= 0 && selectorIndex < CoverFlowCatalog.ALL_LANGS.length) {
+                    langIndex = selectorIndex;
+                    Prefs.setPickLanguage(CoverFlowCatalog.ALL_LANGS[langIndex]);
+                }
+                selectorMode = SEL_NONE;
+                itemIndex = 0;
+                rowScroll = 0f;
+                targetRowScroll = 0f;
+                reload();
+                invalidate.run();
+                return true;
+            default:
+                return true;
+        }
     }
 
     private boolean handleActionKey(int keyCode) {
@@ -318,29 +406,30 @@ final class CoverFlowView implements CoverFlowCatalog.Listener {
         click.open();
         similarMode = false;
         switch (idx) {
-            case 0: // Genre
-                genreIndex = (genreIndex + 1) % Math.max(1, genres.size());
-                itemIndex = 0;
-                reload();
+            case 0: // Netflix-style Genre Selector
+                selectorMode = SEL_GENRE;
+                selectorIndex = Math.max(0, Math.min(genres.size() - 1, genreIndex));
                 break;
-            case 1: // Language
-                langIndex = (langIndex + 1) % CoverFlowCatalog.ALL_LANGS.length;
-                Prefs.setPickLanguage(CoverFlowCatalog.ALL_LANGS[langIndex]);
-                itemIndex = 0;
-                reload();
+            case 1: // Netflix-style Language Selector
+                selectorMode = SEL_LANG;
+                selectorIndex = Math.max(0, Math.min(CoverFlowCatalog.ALL_LANGS.length - 1, langIndex));
                 break;
             case 2: // Media type
                 String cur = Prefs.mediaType();
                 String next = "both".equals(cur) ? "movie" : "movie".equals(cur) ? "series" : "both";
                 Prefs.setMediaType(next);
                 itemIndex = 0;
+                rowScroll = 0f;
+                targetRowScroll = 0f;
                 reload();
                 break;
-            case 3: // Random Pick
+            case 3: // Random Pick with lightweight shuffle glide
                 if (items.size() > 1) {
                     int n = itemIndex;
                     while (n == itemIndex) n = rng.nextInt(items.size());
+                    shuffleTarget = n;
                     itemIndex = n;
+                    shuffleTimer = 0.40f;
                 }
                 if (inFull) fullSubZone = FULL_FLOW;
                 else rowSubZone = ROW_CARDS;
@@ -517,24 +606,33 @@ final class CoverFlowView implements CoverFlowCatalog.Listener {
             return;
         }
 
-        // Scroll row horizontally so focused card stays in view
+        // Smoothly glide horizontal scroll so focused card stays in view
         float targetX = itemIndex * (cardW + gap);
         float maxW = right - left - cardW;
-        if (targetX - rowScroll > maxW) rowScroll = targetX - maxW;
-        if (targetX - rowScroll < 0) rowScroll = targetX;
+        if (targetX - targetRowScroll > maxW) targetRowScroll = targetX - maxW;
+        if (targetX - targetRowScroll < 0) targetRowScroll = targetX;
+        if (Math.abs(targetRowScroll - rowScroll) < 0.5f) rowScroll = targetRowScroll;
+
+        // Lightweight shuffle indicator: sweeps highlight across posters while gliding
+        int displayIdx = itemIndex;
+        if (shuffleTimer > 0f && !items.isEmpty()) {
+            int sweep = Math.round(rowScroll / (cardW + gap));
+            displayIdx = Math.max(0, Math.min(items.size() - 1, sweep));
+        }
 
         c.save();
-        c.clipRect(left - 8 * k, rowTop - 14 * k, right + 8 * k, rowTop + cardH + 18 * k);
+        c.clipRect(left - 14 * k, rowTop - 16 * k, right + 14 * k, rowTop + cardH + 18 * k);
         for (int i = 0; i < items.size(); i++) {
             float cx = left + i * (cardW + gap) - rowScroll;
-            if (cx + cardW < left - 20 * k || cx > right + 20 * k) continue;
-            boolean foc = rowFocused && rowSubZone == ROW_CARDS && i == itemIndex;
+            if (cx + cardW < left - 24 * k || cx > right + 24 * k) continue;
+            boolean foc = rowFocused && rowSubZone == ROW_CARDS && i == displayIdx;
             drawLauncherPoster(c, items.get(i), cx, rowTop, cardW, cardH, foc, k);
         }
         c.restore();
 
+        if (itemIndex < 0 || itemIndex >= items.size()) return;
         // Clean focused title + dual ratings + runtime line below row
-        CoverFlowCatalog.Item cur = items.get(itemIndex);
+        CoverFlowCatalog.Item cur = items.get(displayIdx);
         float fy = rowTop + cardH + 38 * k;
         titlePaint.setTextSize(26 * k);
         titlePaint.setColor(0xFFFFFFFF);
@@ -558,18 +656,13 @@ final class CoverFlowView implements CoverFlowCatalog.Listener {
     }
 
     private void drawLauncherPoster(Canvas c, CoverFlowCatalog.Item item, float x, float y, float w, float h, boolean focused, float k) {
-        float sc = focused ? 1.07f : 1f;
+        float sc = focused ? (1.07f + (shufflePop > 0f ? 0.05f * (float) Math.sin(shufflePop * Math.PI) : 0f)) : 1f;
         float cx = x + w / 2f, cy = y + h / 2f;
-        float r = 16 * k;
+        float r = 14 * k;
 
         c.save();
-        c.scale(sc, sc, cx, cy);
+        if (sc != 1f) c.scale(sc, sc, cx, cy);
         rect.set(x, y, x + w, y + h);
-
-        c.save();
-        clip.reset();
-        clip.addRoundRect(rect, r, r, Path.Direction.CW);
-        c.clipPath(clip);
 
         Bitmap bmp = catalog.poster(item);
         if (bmp != null) {
@@ -577,32 +670,32 @@ final class CoverFlowView implements CoverFlowCatalog.Listener {
             c.drawBitmap(bmp, null, rect, imgPaint);
         } else {
             fill.setColor(item.accent);
-            c.drawRect(rect, fill);
+            c.drawRoundRect(rect, r, r, fill);
             subPaint.setTextSize(18 * k);
             subPaint.setColor(0xFFFFFFFF);
             c.drawText(TextUtils.ellipsize(item.title, subPaint, w - 16 * k, TextUtils.TruncateAt.END).toString(),
                     x + 10 * k, y + h * 0.5f, subPaint);
         }
 
-        // IMDb + RT pills at top
+        // IMDb + RT pills at top (zero allocation)
         badgePaint.setTextSize(14 * k);
         badgePaint.setTextAlign(Paint.Align.CENTER);
         String rStr = "★ " + item.rating;
         float rw = badgePaint.measureText(rStr) + 16 * k;
-        RectF br = new RectF(x + 8 * k, y + 8 * k, x + 8 * k + rw, y + 30 * k);
+        badgeRect.set(x + 8 * k, y + 8 * k, x + 8 * k + rw, y + 30 * k);
         fill.setColor(0xB8000000);
-        c.drawRoundRect(br, 10 * k, 10 * k, fill);
+        c.drawRoundRect(badgeRect, 10 * k, 10 * k, fill);
         badgePaint.setColor(0xFFFBBF24);
-        c.drawText(rStr, br.centerX(), br.centerY() + Ui.halfCap(badgePaint), badgePaint);
+        c.drawText(rStr, badgeRect.centerX(), badgeRect.centerY() + Ui.halfCap(badgePaint), badgePaint);
 
         if (item.tomato >= 0) {
             String rtStr = item.tomato + "%";
             float rtw = badgePaint.measureText(rtStr) + 14 * k;
-            RectF rtr = new RectF(x + w - 8 * k - rtw, y + 8 * k, x + w - 8 * k, y + 30 * k);
+            badgeRect.set(x + w - 8 * k - rtw, y + 8 * k, x + w - 8 * k, y + 30 * k);
             fill.setColor(0xB8000000);
-            c.drawRoundRect(rtr, 10 * k, 10 * k, fill);
+            c.drawRoundRect(badgeRect, 10 * k, 10 * k, fill);
             badgePaint.setColor(0xFFFB7185);
-            c.drawText(rtStr, rtr.centerX(), rtr.centerY() + Ui.halfCap(badgePaint), badgePaint);
+            c.drawText(rtStr, badgeRect.centerX(), badgeRect.centerY() + Ui.halfCap(badgePaint), badgePaint);
         }
 
         // Primary streaming app badge at bottom-left if available
@@ -611,13 +704,12 @@ final class CoverFlowView implements CoverFlowCatalog.Listener {
             if (app.contains("Prime")) app = "Prime";
             else if (app.contains("Hotstar")) app = "Hotstar";
             float aw = badgePaint.measureText(app) + 16 * k;
-            RectF ar = new RectF(x + 8 * k, y + h - 30 * k, x + 8 * k + aw, y + h - 8 * k);
+            badgeRect.set(x + 8 * k, y + h - 30 * k, x + 8 * k + aw, y + h - 8 * k);
             fill.setColor(0xCC111113);
-            c.drawRoundRect(ar, 8 * k, 8 * k, fill);
+            c.drawRoundRect(badgeRect, 8 * k, 8 * k, fill);
             badgePaint.setColor(0xFFFFFFFF);
-            c.drawText(app, ar.centerX(), ar.centerY() + Ui.halfCap(badgePaint), badgePaint);
+            c.drawText(app, badgeRect.centerX(), badgeRect.centerY() + Ui.halfCap(badgePaint), badgePaint);
         }
-        c.restore();
 
         border.setStrokeWidth(focused ? 3.5f * k : 1.2f * k);
         border.setColor(focused ? 0xFFFFFFFF : 0x26FFFFFF);
@@ -634,8 +726,8 @@ final class CoverFlowView implements CoverFlowCatalog.Listener {
         pillPaint.setTextSize(18 * k);
         pillPaint.setTextAlign(Paint.Align.CENTER);
 
-        String gLabel = genres.isEmpty() ? "Top Rated" : genres.get(genreIndex);
-        String lLabel = CoverFlowCatalog.ALL_LANGS[langIndex];
+        String gLabel = (genres.isEmpty() ? "Top Rated" : genres.get(Math.min(genreIndex, genres.size() - 1))) + " ▾";
+        String lLabel = CoverFlowCatalog.ALL_LANGS[Math.min(langIndex, CoverFlowCatalog.ALL_LANGS.length - 1)] + " ▾";
         String mt = Prefs.mediaType();
         String tLabel = "movie".equals(mt) ? "Movies" : "series".equals(mt) ? "Series" : "Movies & Series";
 
@@ -671,11 +763,16 @@ final class CoverFlowView implements CoverFlowCatalog.Listener {
         if (!fullOpen) return;
 
         c.drawColor(0xFF060912);
-        RadialGradient glow = new RadialGradient(
-                w * 0.5f, h * 0.52f, w * 0.58f,
-                new int[]{Ui.alpha(ambientColor, 0.42f), Ui.alpha(ambientColor, 0.12f), 0x00000000},
-                new float[]{0f, 0.48f, 1f}, Shader.TileMode.CLAMP);
-        fill.setShader(glow);
+        if (cachedGlow == null || cachedGlowColor != ambientColor || cachedGlowW != w || cachedGlowH != h) {
+            cachedGlowColor = ambientColor;
+            cachedGlowW = w;
+            cachedGlowH = h;
+            cachedGlow = new RadialGradient(
+                    w * 0.5f, h * 0.52f, w * 0.58f,
+                    new int[]{Ui.alpha(ambientColor, 0.42f), Ui.alpha(ambientColor, 0.12f), 0x00000000},
+                    new float[]{0f, 0.48f, 1f}, Shader.TileMode.CLAMP);
+        }
+        fill.setShader(cachedGlow);
         c.drawRect(0, 0, w, h, fill);
         fill.setShader(null);
 
@@ -686,14 +783,69 @@ final class CoverFlowView implements CoverFlowCatalog.Listener {
             drawFullFooter(c, w, h, k);
         }
 
-        if (actionOpen) {
+        if (selectorMode != SEL_NONE) {
+            drawSelectorModal(c, w, h, k);
+        } else if (actionOpen) {
             drawActionModal(c, w, h, k);
         }
     }
 
     void drawModalIfOpen(Canvas c, int w, int h, float k) {
-        if (actionOpen && !fullOpen) {
+        if (fullOpen) return;
+        if (selectorMode != SEL_NONE) {
+            drawSelectorModal(c, w, h, k);
+        } else if (actionOpen) {
             drawActionModal(c, w, h, k);
+        }
+    }
+
+    /** Netflix-style translucent dark scrim + centered vertical Genre / Language selector. */
+    private void drawSelectorModal(Canvas c, int w, int h, float k) {
+        fill.setColor(0xE607090F);
+        c.drawRect(0, 0, w, h, fill);
+
+        boolean isGenre = (selectorMode == SEL_GENRE);
+        int count = isGenre ? genres.size() : CoverFlowCatalog.ALL_LANGS.length;
+        int active = isGenre ? genreIndex : langIndex;
+
+        titlePaint.setTextSize(30 * k);
+        titlePaint.setColor(0x99FFFFFF);
+        titlePaint.setTextAlign(Paint.Align.CENTER);
+        c.drawText(isGenre ? "Categories" : "Language", w * 0.5f, 150 * k, titlePaint);
+
+        int maxVisible = 7;
+        int start = 0;
+        if (count > maxVisible) {
+            start = Math.max(0, Math.min(count - maxVisible, selectorIndex - maxVisible / 2));
+        }
+        int end = Math.min(count, start + maxVisible);
+
+        float rowW = 420 * k, rowH = 66 * k, gap = 10 * k;
+        float totalH = (end - start) * (rowH + gap) - gap;
+        float top = (h - totalH) * 0.52f;
+        float left = (w - rowW) * 0.5f;
+
+        pillPaint.setTextSize(26 * k);
+        pillPaint.setTextAlign(Paint.Align.CENTER);
+
+        for (int i = start; i < end; i++) {
+            float ry = top + (i - start) * (rowH + gap);
+            boolean sel = (i == selectorIndex);
+            boolean cur = (i == active);
+            String label = isGenre ? genres.get(i) : CoverFlowCatalog.ALL_LANGS[i];
+            if (cur) label = "✓  " + label;
+
+            rect.set(left, ry, left + rowW, ry + rowH);
+            if (sel) {
+                fill.setColor(0xFFFFFFFF);
+                c.drawRoundRect(rect, rowH / 2f, rowH / 2f, fill);
+                pillPaint.setColor(0xFF111113);
+            } else {
+                fill.setColor(cur ? 0x22FFFFFF : 0x00000000);
+                if (cur) c.drawRoundRect(rect, rowH / 2f, rowH / 2f, fill);
+                pillPaint.setColor(cur ? 0xFFFFFFFF : 0x99FFFFFF);
+            }
+            c.drawText(label, rect.centerX(), rect.centerY() + Ui.halfCap(pillPaint), pillPaint);
         }
     }
 

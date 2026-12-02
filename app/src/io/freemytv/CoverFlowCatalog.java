@@ -4,7 +4,12 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.BitmapShader;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.RectF;
+import android.graphics.Shader;
 import android.os.Handler;
 import android.os.Looper;
 
@@ -379,15 +384,29 @@ final class CoverFlowCatalog {
             opts.inJustDecodeBounds = true;
             BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
             int sample = 1;
-            while (opts.outWidth / sample > 360 || opts.outHeight / sample > 540) sample *= 2;
+            while (opts.outWidth / sample > 240 || opts.outHeight / sample > 360) sample *= 2;
             opts.inJustDecodeBounds = false;
             opts.inSampleSize = sample;
-            return BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
+            Bitmap raw = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
+            return raw != null ? roundPoster(raw) : null;
         } catch (Exception e) {
             return null;
         } finally {
             if (c != null) c.disconnect();
         }
+    }
+
+    private static Bitmap roundPoster(Bitmap src) {
+        int w = src.getWidth(), h = src.getHeight();
+        if (w <= 0 || h <= 0) return src;
+        Bitmap out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(out);
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+        p.setShader(new BitmapShader(src, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP));
+        float r = Math.min(w, h) * 0.09f;
+        c.drawRoundRect(new RectF(0, 0, w, h), r, r, p);
+        src.recycle();
+        return out;
     }
 
     private static int extractAccent(Bitmap bmp) {
