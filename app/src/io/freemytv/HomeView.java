@@ -388,7 +388,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         tiles = new Layer(a, TILES);
         drawerLayer = new Layer(a, DRAWER);
         sheetLayer = new Layer(a, SHEET);
-        coverFlow = new CoverFlowView(a, click, () -> sheetLayer.invalidate());
+        coverFlow = new CoverFlowView(a, click, () -> { drawerLayer.invalidate(); sheetLayer.invalidate(); });
         toastLayer = new Layer(a, TOAST);
         // Hardware layers on the GPU: only the one that changed is redrawn; moving, fading and scaling stay cheap.
         // Not on Android 8 to 11: on older GPUs (a Mi Box 3's Mali-450) redrawing and compositing a big layer on every
@@ -706,8 +706,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         if (tilesMoving || tilesDirty) tiles.invalidate();
         if (statusMoving || statusDirty || bgFading) status.invalidate();
         if (heroMoving || heroDirty || heroFading) heroLayer.invalidate();
-        if (drawerItemsMoving || drawerDirty || bgFading) drawerLayer.invalidate();
-        if (gridMoving || gridDirty || cfMoving) sheetLayer.invalidate();
+        if (drawerItemsMoving || drawerDirty || bgFading || (cfMoving && drawerOpen)) drawerLayer.invalidate();
+        if (gridMoving || gridDirty || (cfMoving && (coverFlow.isFullOpen() || coverFlow.isActionOpen()))) sheetLayer.invalidate();
         if (drawerMoving || bgFading || sceneMoving || fxMoving || ambientMoving) sky.invalidate();
         if (bgFading || (drawerWasMoving && !drawerMoving)) platter.invalidate();
         drawerWasMoving = drawerMoving;
@@ -734,7 +734,8 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
 
         // Busy: something is moving, or the sheet or the drawer is open.
         boolean busy = tilesMoving || statusMoving || heroMoving || drawerItemsMoving || gridMoving || drawerMoving
-                || sheetMoving || toastFading || heroFading || bgFading || nightMoving || sceneMoving || fxMoving || ambientMoving || cfMoving || coverFlow.isOpen()
+                || sheetMoving || toastFading || heroFading || bgFading || nightMoving || sceneMoving || fxMoving || ambientMoving || cfMoving
+                || coverFlow.isFullOpen() || coverFlow.isActionOpen() || coverFlow.isRowFocused()
                 || sheetOpen || sheet.value > 0.001f || drawerOpen || drawer.value > 0.001f || toast != null || !toasts.isEmpty();
         idle = !busy;
         if (busy) Choreographer.getInstance().postFrameCallback(this);
@@ -769,7 +770,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         drawerLayer.setTranslationY((1 - d) * shift);
         drawerLayer.setAlpha(da);
         drawerLayer.setVisibility(da > 0.002f ? VISIBLE : INVISIBLE);
-        boolean cf = coverFlow.isOpen();
+        boolean cf = coverFlow.isFullOpen() || coverFlow.isActionOpen();
         sheetLayer.setVisibility(s > 0.001f || sheetOpen || cf ? VISIBLE : INVISIBLE);
         sheetLayer.setAlpha(cf ? 1f : s);
         float scale = cf ? 1f : (1.04f - 0.04f * s);
@@ -1604,6 +1605,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
         for (int i = 0; i < drawerItems.size(); i++) if (drawerFocus[i].value > 0.02f && (top < 0 || drawerFocus[i].value > drawerFocus[top].value)) top = i;
         for (int i = 0; i < drawerItems.size(); i++) if (i != top) drawDrawerTile(c, i);
         if (top >= 0) drawDrawerTile(c, top);
+        coverFlow.drawInDrawer(c, w, h, k);
     }
 
     /** Square drawer button: symbol and name; an input with no device is dimmed. Focused: white, with dark text. */
@@ -1917,8 +1919,12 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     }
 
     private void drawSheet(Canvas c) {
-        if (coverFlow.isOpen()) {
-            coverFlow.draw(c, w, h, k);
+        if (coverFlow.isFullOpen()) {
+            coverFlow.drawFull(c, w, h, k);
+            return;
+        }
+        if (coverFlow.isActionOpen()) {
+            coverFlow.drawModalIfOpen(c, w, h, k);
             return;
         }
         c.drawColor(0xA8000000);
@@ -2092,11 +2098,20 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
     boolean onKey(KeyEvent e) {
         wake();
         boolean down = e.getAction() == KeyEvent.ACTION_DOWN;
-        if (coverFlow.isOpen()) {
+        if (coverFlow.isFullOpen() || coverFlow.isActionOpen() || (drawerOpen && coverFlow.isRowFocused())) {
             if (down) {
-                coverFlow.onKeyDown(e.getKeyCode(), this::openDrawer);
-                if (!coverFlow.isOpen()) updateMotion();
-                wake();
+                boolean handled = coverFlow.onKeyDown(e.getKeyCode(), () -> {
+                    zone = Z_DRAWER;
+                    retarget(false);
+                    drawerLayer.invalidate();
+                });
+                if (handled) {
+                    updateMotion();
+                    drawerLayer.invalidate();
+                    sheetLayer.invalidate();
+                    wake();
+                    return true;
+                }
             }
             return true;
         }
@@ -2194,10 +2209,7 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                         return;
                     }
                 } else {
-                    coverFlow.open();
-                    updateMotion();
-                    sheetLayer.invalidate();
-                    wake();
+                    openDrawer();
                 }
                 break;
             case Z_HERO:
@@ -2246,11 +2258,12 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
                     drawerIndex = next;
                 } else if (dy < 0) {
                     closeDrawer();
-                } else if (talkBack() && !widgets().isEmpty()) {
-                    // Only with TalkBack: the widgets are there to be read, and this is how it gets to them.
-                    zone = WIDGETS;
-                    widgetIndex = widgets().get(0);
                 } else {
+                    coverFlow.setRowFocused(true);
+                    aim(drawerFocus, -1, false);
+                    drawerDirty = true;
+                    wake();
+                    click.move();
                     return;
                 }
                 break;
@@ -2865,10 +2878,17 @@ final class HomeView extends ViewGroup implements Choreographer.FrameCallback, H
 
     private boolean stepAmbient(float dt) {
         if (Prefs.oled() || scenicMode()) return false;
-        int target = !shelf.isEmpty() && shelfIndex >= 0 && shelfIndex < shelf.size()
-                ? shelf.get(shelfIndex).accentColor : 0xFF1A3A6E;
-        float tx = (!shelf.isEmpty() && tileRects != null && shelfIndex >= 0 && shelfIndex < tileRects.length)
-                ? tileRects[shelfIndex].centerX() : w * 0.5f;
+        int target;
+        float tx;
+        if ((drawerOpen && coverFlow.isRowFocused()) || coverFlow.isFullOpen()) {
+            target = coverFlow.focusedAccent();
+            tx = w * 0.5f;
+        } else {
+            target = !shelf.isEmpty() && shelfIndex >= 0 && shelfIndex < shelf.size()
+                    ? shelf.get(shelfIndex).accentColor : 0xFF1A3A6E;
+            tx = (!shelf.isEmpty() && tileRects != null && shelfIndex >= 0 && shelfIndex < tileRects.length)
+                    ? tileRects[shelfIndex].centerX() : w * 0.5f;
+        }
         if (ambientX < 0) ambientX = tx;
         boolean moving = false;
         if (ambientColor != target) {

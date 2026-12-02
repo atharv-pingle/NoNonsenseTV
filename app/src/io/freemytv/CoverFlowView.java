@@ -1,14 +1,11 @@
 package io.freemytv;
 
 import android.app.Activity;
-import android.app.SearchManager;
-import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.Camera;
 import android.graphics.Canvas;
-import android.graphics.LinearGradient;
 import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Path;
@@ -22,37 +19,53 @@ import android.view.KeyEvent;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Random;
 
 /**
- * iPod-style 3D Cover Flow for "Worth Watching" recommendations (Cinemeta IMDb catalog),
- * with configurable genre pills, Movies/Series/Both toggle, and "Where to Watch" app launcher.
+ * Renders the "Worth Watching" recommendations both as:
+ * 1) an in-launcher horizontal row inside the Down drawer (default), and
+ * 2) an optional full-screen iPod 3D Cover Flow (opened via the "Full View" button).
  */
 final class CoverFlowView implements CoverFlowCatalog.Listener {
-    private static final int FOCUS_CATS = 0, FOCUS_MEDIA = 1, FOCUS_FLOW = 2, FOCUS_WATCH = 3;
-    private static final String[][] STREAM_APPS = {
-        {"Netflix", "com.netflix.ninja"},
-        {"Prime Video", "com.amazon.amazonvideo.livingroom"},
-        {"JioHotstar", "in.startv.hotstar"},
-        {"Apple TV", "com.apple.atve.androidtv.appletv"},
-        {"YouTube", "com.google.android.youtube.tv"}
-    };
+    // Zones inside Full View
+    private static final int FULL_CONTROLS = 0, FULL_FLOW = 1;
+    // Sub-zones inside Launcher Row
+    private static final int ROW_CONTROLS = 0, ROW_CARDS = 1;
+
+    private static final class ActionItem {
+        String label;
+        int kind; // 0=offer, 1=fallbackSearch, 2=trailer, 3=similar, 4=hide
+        CoverFlowCatalog.Offer offer;
+        String pkg;
+        String fallbackUrl;
+    }
 
     private final Activity activity;
     private final CoverFlowCatalog catalog;
     private final Runnable invalidate;
     private final Click click;
+    private final Random rng = new Random();
 
-    private boolean open = false;
-    private int focusZone = FOCUS_FLOW;
-    private int catIndex = 0;
-    private int flowIndex = 0;
-    private int watchIndex = 0;
+    private boolean fullOpen = false;
+    private boolean actionOpen = false;
+    private boolean rowFocused = false;
+    private int rowSubZone = ROW_CARDS;
+    private int fullSubZone = FULL_FLOW;
+    private int controlIndex = 0; // 0=Genre, 1=Lang, 2=Type, 3=Random, 4=FullView/Close
+    private int genreIndex = 0;
+    private int langIndex = 0;
+    private int itemIndex = 0;
+    private int actionIndex = 0;
+
     private float smoothPos = 0f;
+    private float rowScroll = 0f;
     private int ambientColor = 0xFF2563EB;
+    private boolean similarMode = false;
+    private String similarTitle = "";
 
     private List<String> genres = new ArrayList<>();
     private List<CoverFlowCatalog.Item> items = new ArrayList<>();
-    private final List<String[]> watchApps = new ArrayList<>();
+    private final List<ActionItem> actions = new ArrayList<>();
 
     private final Camera camera = new Camera();
     private final Matrix matrix = new Matrix();
@@ -79,68 +92,74 @@ final class CoverFlowView implements CoverFlowCatalog.Listener {
         titlePaint.setTypeface(Ui.displaySemibold);
         subPaint.setTypeface(Ui.regular);
         badgePaint.setTypeface(Ui.semibold);
-    }
-
-    boolean isOpen() {
-        return open;
-    }
-
-    void open() {
-        open = true;
-        focusZone = FOCUS_FLOW;
         reload();
-        refreshWatchApps();
+    }
+
+    boolean isFullOpen() {
+        return fullOpen;
+    }
+
+    boolean isRowFocused() {
+        return rowFocused;
+    }
+
+    boolean isActionOpen() {
+        return actionOpen;
+    }
+
+    int focusedAccent() {
+        return ambientColor;
+    }
+
+    void setRowFocused(boolean focused) {
+        rowFocused = focused;
+        if (focused) {
+            rowSubZone = ROW_CARDS;
+            if (items.isEmpty()) reload();
+        }
         invalidate.run();
     }
 
-    void close() {
-        open = false;
+    void openFull() {
+        fullOpen = true;
+        fullSubZone = FULL_FLOW;
+        reload();
+        invalidate.run();
+    }
+
+    void closeFull() {
+        fullOpen = false;
+        actionOpen = false;
         invalidate.run();
     }
 
     void reload() {
+        if (similarMode) return;
         genres = Prefs.activeGenres();
-        if (catIndex >= genres.size()) catIndex = 0;
-        String g = genres.get(catIndex);
-        items = catalog.items(g, Prefs.mediaType(), Prefs.minRating());
-        if (flowIndex >= items.size()) flowIndex = Math.max(0, items.size() - 1);
-        smoothPos = flowIndex;
-        invalidate.run();
-    }
-
-    private void refreshWatchApps() {
-        watchApps.clear();
-        PackageManager pm = activity.getPackageManager();
-        for (String[] app : STREAM_APPS) {
-            if (HomeApps.launchIntent(pm, app[1]) != null) {
-                watchApps.add(app);
-            }
-        }
-        if (watchApps.isEmpty()) {
-            watchApps.add(new String[]{"YouTube", "com.google.android.youtube.tv"});
-        }
+        if (genreIndex >= genres.size()) genreIndex = 0;
+        String g = genres.get(genreIndex);
+        String lang = CoverFlowCatalog.ALL_LANGS[langIndex];
+        items = catalog.items(g, lang, Prefs.mediaType(), Prefs.minRating());
+        if (itemIndex >= items.size()) itemIndex = Math.max(0, items.size() - 1);
+        smoothPos = itemIndex;
     }
 
     @Override
     public void onCatalogUpdated() {
-        if (!open) return;
-        String g = genres.isEmpty() ? "Top Rated" : genres.get(catIndex);
-        items = catalog.items(g, Prefs.mediaType(), Prefs.minRating());
-        if (flowIndex >= items.size()) flowIndex = Math.max(0, items.size() - 1);
+        if (!similarMode) reload();
         invalidate.run();
     }
 
     boolean step(float dt) {
-        if (!open) return false;
         boolean moving = false;
-        float diff = flowIndex - smoothPos;
+        float diff = itemIndex - smoothPos;
         if (Math.abs(diff) > 0.005f) {
             smoothPos += diff * Math.min(1f, dt * 11f);
             moving = true;
         } else {
-            smoothPos = flowIndex;
+            smoothPos = itemIndex;
         }
-        int targetColor = (!items.isEmpty() && flowIndex < items.size()) ? items.get(flowIndex).accent : 0xFF2563EB;
+        int targetColor = (!items.isEmpty() && itemIndex < items.size()) ? items.get(itemIndex).accent : 0xFF2563EB;
         if (ambientColor != targetColor) {
             ambientColor = mixColor(ambientColor, targetColor, Math.min(1f, dt * 7f));
             moving = true;
@@ -148,104 +167,146 @@ final class CoverFlowView implements CoverFlowCatalog.Listener {
         return moving;
     }
 
-    /** Handles D-Pad keys while Cover Flow is open. Returns false only if user pressed Back/Up to close. */
-    boolean onKeyDown(int keyCode, Runnable openDrawerFallback) {
-        if (!open) return false;
-
-        if (focusZone == FOCUS_WATCH) {
-            switch (keyCode) {
-                case KeyEvent.KEYCODE_BACK:
-                    click.move();
-                    focusZone = FOCUS_FLOW;
-                    invalidate.run();
-                    return true;
-                case KeyEvent.KEYCODE_DPAD_UP:
-                    if (watchIndex > 0) { watchIndex--; click.move(); invalidate.run(); }
-                    return true;
-                case KeyEvent.KEYCODE_DPAD_DOWN:
-                    if (watchIndex + 1 < watchApps.size()) { watchIndex++; click.move(); invalidate.run(); }
-                    return true;
-                case KeyEvent.KEYCODE_DPAD_CENTER:
-                case KeyEvent.KEYCODE_ENTER:
-                case KeyEvent.KEYCODE_NUMPAD_ENTER:
-                    launchWatchApp();
-                    return true;
-                default:
-                    return true;
-            }
+    /** Handles D-Pad input when either Full View, Action Modal, or In-Launcher Row is focused. */
+    boolean onKeyDown(int keyCode, Runnable backToInputsCallback) {
+        if (actionOpen) {
+            return handleActionKey(keyCode);
         }
+        if (fullOpen) {
+            return handleFullKey(keyCode);
+        }
+        if (rowFocused) {
+            return handleRowKey(keyCode, backToInputsCallback);
+        }
+        return false;
+    }
 
+    private boolean handleActionKey(int keyCode) {
         switch (keyCode) {
             case KeyEvent.KEYCODE_BACK:
                 click.move();
-                close();
+                actionOpen = false;
+                invalidate.run();
+                return true;
+            case KeyEvent.KEYCODE_DPAD_UP:
+                if (actionIndex > 0) { actionIndex--; click.move(); invalidate.run(); }
+                return true;
+            case KeyEvent.KEYCODE_DPAD_DOWN:
+                if (actionIndex + 1 < actions.size()) { actionIndex++; click.move(); invalidate.run(); }
+                return true;
+            case KeyEvent.KEYCODE_DPAD_CENTER:
+            case KeyEvent.KEYCODE_ENTER:
+            case KeyEvent.KEYCODE_NUMPAD_ENTER:
+                executeAction();
+                return true;
+            default:
+                return true;
+        }
+    }
+
+    private boolean handleRowKey(int keyCode, Runnable backToInputs) {
+        switch (keyCode) {
+            case KeyEvent.KEYCODE_BACK:
+                rowFocused = false;
+                click.move();
+                if (backToInputs != null) backToInputs.run();
                 return true;
             case KeyEvent.KEYCODE_DPAD_UP:
                 click.move();
-                if (focusZone == FOCUS_FLOW) {
-                    focusZone = FOCUS_CATS;
-                } else {
-                    close();
-                }
-                invalidate.run();
-                return true;
-            case KeyEvent.KEYCODE_DPAD_DOWN:
-                click.move();
-                if (focusZone == FOCUS_CATS || focusZone == FOCUS_MEDIA) {
-                    focusZone = FOCUS_FLOW;
+                if (rowSubZone == ROW_CARDS) {
+                    rowSubZone = ROW_CONTROLS;
                     invalidate.run();
                 } else {
-                    // Down from Cover Flow opens Inputs / Audio / Settings drawer
-                    close();
-                    if (openDrawerFallback != null) openDrawerFallback.run();
+                    rowFocused = false;
+                    if (backToInputs != null) backToInputs.run();
+                }
+                return true;
+            case KeyEvent.KEYCODE_DPAD_DOWN:
+                if (rowSubZone == ROW_CONTROLS) {
+                    rowSubZone = ROW_CARDS;
+                    click.move();
+                    invalidate.run();
                 }
                 return true;
             case KeyEvent.KEYCODE_DPAD_LEFT:
-                if (focusZone == FOCUS_FLOW && flowIndex > 0) {
-                    flowIndex--;
+                if (rowSubZone == ROW_CONTROLS) {
+                    if (controlIndex > 0) { controlIndex--; click.move(); invalidate.run(); }
+                } else if (itemIndex > 0) {
+                    itemIndex--;
                     click.move();
                     invalidate.run();
-                } else if (focusZone == FOCUS_CATS && catIndex > 0) {
-                    catIndex--;
-                    flowIndex = 0;
-                    click.move();
-                    reload();
-                } else if (focusZone == FOCUS_MEDIA) {
-                    focusZone = FOCUS_CATS;
-                    catIndex = Math.max(0, genres.size() - 1);
-                    click.move();
-                    reload();
                 }
                 return true;
             case KeyEvent.KEYCODE_DPAD_RIGHT:
-                if (focusZone == FOCUS_FLOW && flowIndex + 1 < items.size()) {
-                    flowIndex++;
+                if (rowSubZone == ROW_CONTROLS) {
+                    if (controlIndex < 4) { controlIndex++; click.move(); invalidate.run(); }
+                } else if (itemIndex + 1 < items.size()) {
+                    itemIndex++;
                     click.move();
                     invalidate.run();
-                } else if (focusZone == FOCUS_CATS) {
-                    if (catIndex + 1 < genres.size()) {
-                        catIndex++;
-                        flowIndex = 0;
-                        click.move();
-                        reload();
-                    } else {
-                        focusZone = FOCUS_MEDIA;
-                        click.move();
-                        invalidate.run();
-                    }
                 }
                 return true;
             case KeyEvent.KEYCODE_DPAD_CENTER:
             case KeyEvent.KEYCODE_ENTER:
             case KeyEvent.KEYCODE_NUMPAD_ENTER:
-                if (focusZone == FOCUS_MEDIA) {
-                    cycleMediaType();
-                    click.open();
-                } else if (focusZone == FOCUS_FLOW && !items.isEmpty()) {
-                    watchIndex = 0;
-                    focusZone = FOCUS_WATCH;
-                    click.open();
+                if (rowSubZone == ROW_CONTROLS) {
+                    activateControl(controlIndex, false);
+                } else if (!items.isEmpty()) {
+                    openActionModal();
+                }
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private boolean handleFullKey(int keyCode) {
+        switch (keyCode) {
+            case KeyEvent.KEYCODE_BACK:
+                click.move();
+                closeFull();
+                return true;
+            case KeyEvent.KEYCODE_DPAD_UP:
+                click.move();
+                if (fullSubZone == FULL_FLOW) {
+                    fullSubZone = FULL_CONTROLS;
                     invalidate.run();
+                } else {
+                    closeFull();
+                }
+                return true;
+            case KeyEvent.KEYCODE_DPAD_DOWN:
+                if (fullSubZone == FULL_CONTROLS) {
+                    fullSubZone = FULL_FLOW;
+                    click.move();
+                    invalidate.run();
+                }
+                return true;
+            case KeyEvent.KEYCODE_DPAD_LEFT:
+                if (fullSubZone == FULL_CONTROLS) {
+                    if (controlIndex > 0) { controlIndex--; click.move(); invalidate.run(); }
+                } else if (itemIndex > 0) {
+                    itemIndex--;
+                    click.move();
+                    invalidate.run();
+                }
+                return true;
+            case KeyEvent.KEYCODE_DPAD_RIGHT:
+                if (fullSubZone == FULL_CONTROLS) {
+                    if (controlIndex < 4) { controlIndex++; click.move(); invalidate.run(); }
+                } else if (itemIndex + 1 < items.size()) {
+                    itemIndex++;
+                    click.move();
+                    invalidate.run();
+                }
+                return true;
+            case KeyEvent.KEYCODE_DPAD_CENTER:
+            case KeyEvent.KEYCODE_ENTER:
+            case KeyEvent.KEYCODE_NUMPAD_ENTER:
+                if (fullSubZone == FULL_CONTROLS) {
+                    activateControl(controlIndex, true);
+                } else if (!items.isEmpty()) {
+                    openActionModal();
                 }
                 return true;
             default:
@@ -253,53 +314,362 @@ final class CoverFlowView implements CoverFlowCatalog.Listener {
         }
     }
 
-    private void cycleMediaType() {
-        String cur = Prefs.mediaType();
-        String next = "both".equals(cur) ? "movie" : "movie".equals(cur) ? "series" : "both";
-        Prefs.setMediaType(next);
-        flowIndex = 0;
-        reload();
+    private void activateControl(int idx, boolean inFull) {
+        click.open();
+        similarMode = false;
+        switch (idx) {
+            case 0: // Genre
+                genreIndex = (genreIndex + 1) % Math.max(1, genres.size());
+                itemIndex = 0;
+                reload();
+                break;
+            case 1: // Language
+                langIndex = (langIndex + 1) % CoverFlowCatalog.ALL_LANGS.length;
+                Prefs.setPickLanguage(CoverFlowCatalog.ALL_LANGS[langIndex]);
+                itemIndex = 0;
+                reload();
+                break;
+            case 2: // Media type
+                String cur = Prefs.mediaType();
+                String next = "both".equals(cur) ? "movie" : "movie".equals(cur) ? "series" : "both";
+                Prefs.setMediaType(next);
+                itemIndex = 0;
+                reload();
+                break;
+            case 3: // Random Pick
+                if (items.size() > 1) {
+                    int n = itemIndex;
+                    while (n == itemIndex) n = rng.nextInt(items.size());
+                    itemIndex = n;
+                }
+                if (inFull) fullSubZone = FULL_FLOW;
+                else rowSubZone = ROW_CARDS;
+                break;
+            case 4: // Full View / Close
+                if (inFull) closeFull();
+                else openFull();
+                break;
+        }
+        invalidate.run();
     }
 
-    private void launchWatchApp() {
-        if (items.isEmpty() || watchApps.isEmpty()) return;
-        CoverFlowCatalog.Item item = items.get(flowIndex);
-        String[] app = watchApps.get(watchIndex);
-        String pkg = app[1];
+    private void openActionModal() {
+        if (items.isEmpty()) return;
+        CoverFlowCatalog.Item cur = items.get(itemIndex);
+        actions.clear();
+        PackageManager pm = activity.getPackageManager();
+
+        // 1. Direct streaming offers from JustWatch (India)
+        for (CoverFlowCatalog.Offer of : cur.offers) {
+            if (HomeApps.launchIntent(pm, of.pkg) == null) continue;
+            ActionItem ai = new ActionItem();
+            ai.kind = 0;
+            ai.offer = of;
+            ai.label = "Watch on " + of.appName;
+            actions.add(ai);
+        }
+
+        // Fallback search links if no direct JustWatch offer matched an installed app
+        if (actions.isEmpty()) {
+            addFallbackSearch(pm, "Netflix", "com.netflix.ninja", "https://www.netflix.com/search?q=" + Uri.encode(cur.title));
+            addFallbackSearch(pm, "Prime Video", "com.amazon.amazonvideo.livingroom", "https://app.primevideo.com/search?phrase=" + Uri.encode(cur.title));
+            addFallbackSearch(pm, "JioHotstar", "in.startv.hotstar", "https://www.hotstar.com/in/explore?search_query=" + Uri.encode(cur.title));
+        }
+
+        // 2. Watch Trailer (YouTube / NoTubeTV)
+        ActionItem tr = new ActionItem();
+        tr.kind = 2;
+        tr.label = "Watch Trailer";
+        actions.add(tr);
+
+        // 3. More Like This
+        ActionItem sim = new ActionItem();
+        sim.kind = 3;
+        sim.label = "More Like This";
+        actions.add(sim);
+
+        // 4. Already Seen / Hide
+        ActionItem hide = new ActionItem();
+        hide.kind = 4;
+        hide.label = "Already Seen / Skip";
+        actions.add(hide);
+
+        actionIndex = 0;
+        actionOpen = true;
         click.open();
-        focusZone = FOCUS_FLOW;
+        invalidate.run();
+    }
 
-        try {
-            if ("com.google.android.youtube.tv".equals(pkg)) {
-                Intent yt = new Intent(Intent.ACTION_VIEW,
-                        Uri.parse("https://www.youtube.com/results?search_query=" + Uri.encode(item.title + " trailer")));
-                yt.setPackage(pkg);
-                yt.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                activity.startActivity(yt);
-                return;
-            }
-            Intent search = new Intent(Intent.ACTION_SEARCH);
-            search.setPackage(pkg);
-            search.putExtra(SearchManager.QUERY, item.title);
-            search.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            if (activity.getPackageManager().resolveActivity(search, 0) != null) {
-                activity.startActivity(search);
-                return;
-            }
-        } catch (Exception ignored) {}
+    private void addFallbackSearch(PackageManager pm, String name, String pkg, String url) {
+        if (HomeApps.launchIntent(pm, pkg) == null) return;
+        ActionItem ai = new ActionItem();
+        ai.kind = 1;
+        ai.pkg = pkg;
+        ai.fallbackUrl = url;
+        ai.label = "Search in " + name;
+        actions.add(ai);
+    }
 
-        Intent launch = HomeApps.launchIntent(activity.getPackageManager(), pkg);
-        if (launch != null) {
+    private void executeAction() {
+        if (actions.isEmpty() || items.isEmpty()) return;
+        CoverFlowCatalog.Item cur = items.get(itemIndex);
+        ActionItem ai = actions.get(actionIndex);
+        click.open();
+        actionOpen = false;
+
+        switch (ai.kind) {
+            case 0: // Direct JustWatch Android TV deep link
+                launchOffer(ai.offer);
+                break;
+            case 1: // Fallback search URI in app
+                launchUri(ai.fallbackUrl, ai.pkg);
+                break;
+            case 2: // Watch Trailer
+                launchTrailer(cur);
+                break;
+            case 3: // More Like This
+                similarMode = true;
+                similarTitle = cur.title;
+                catalog.fetchSimilar(cur, Prefs.minRating(), list -> {
+                    if (!list.isEmpty()) {
+                        items = list;
+                        itemIndex = 0;
+                        smoothPos = 0;
+                    }
+                    invalidate.run();
+                });
+                break;
+            case 4: // Already Seen / Hide
+                Prefs.hideTitle(cur.id);
+                items.remove(itemIndex);
+                if (itemIndex >= items.size()) itemIndex = Math.max(0, items.size() - 1);
+                smoothPos = itemIndex;
+                break;
+        }
+        invalidate.run();
+    }
+
+    private void launchOffer(CoverFlowCatalog.Offer of) {
+        // 1. Try JustWatch's Android TV intent:// deep link (opens exact movie/series)
+        if (of.deeplink != null && !of.deeplink.isEmpty()) {
             try {
-                activity.startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                Intent i = Intent.parseUri(of.deeplink, Intent.URI_INTENT_SCHEME);
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                activity.startActivity(i);
+                return;
             } catch (Exception ignored) {}
+        }
+        // 2. Fallback to standardWebURL with package
+        if (of.webUrl != null && !of.webUrl.isEmpty()) {
+            if (launchUri(of.webUrl, of.pkg)) return;
+        }
+        // 3. Last resort: open app
+        Intent launch = HomeApps.launchIntent(activity.getPackageManager(), of.pkg);
+        if (launch != null) {
+            try { activity.startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); } catch (Exception ignored) {}
         }
     }
 
-    void draw(Canvas c, int w, int h, float k) {
-        if (!open) return;
+    private boolean launchUri(String url, String pkg) {
+        try {
+            Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+            i.addCategory(Intent.CATEGORY_BROWSABLE);
+            i.setPackage(pkg);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            activity.startActivity(i);
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
 
-        // 1. Deep backdrop + Dynamic Ambient Light synced to focused poster
+    private void launchTrailer(CoverFlowCatalog.Item cur) {
+        String q = Uri.encode(cur.title + " " + cur.year + " official trailer");
+        String url = "https://www.youtube.com/results?search_query=" + q;
+        PackageManager pm = activity.getPackageManager();
+        String[] ytPkgs = {"com.google.android.youtube.tv", "com.ycngmn.notubetv"};
+        for (String pkg : ytPkgs) {
+            if (HomeApps.launchIntent(pm, pkg) != null && launchUri(url, pkg)) return;
+        }
+        try {
+            activity.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        } catch (Exception ignored) {}
+    }
+
+    // MARK: - Drawing: In-Launcher Row (inside Down Drawer)
+
+    void drawInDrawer(Canvas c, int w, int h, float k) {
+        float left = 80 * k;
+        float right = 1840 * k;
+        float barY = 702 * k;
+
+        drawControlsBar(c, left, right, barY, k, false);
+
+        float rowTop = 758 * k;
+        float cardW = 148 * k;
+        float cardH = 216 * k;
+        float gap = 22 * k;
+
+        if (items.isEmpty()) {
+            subPaint.setTextSize(22 * k);
+            subPaint.setColor(0x99FFFFFF);
+            c.drawText("Loading recommendations…", left, rowTop + 96 * k, subPaint);
+            return;
+        }
+
+        // Scroll row horizontally so focused card stays in view
+        float targetX = itemIndex * (cardW + gap);
+        float maxW = right - left - cardW;
+        if (targetX - rowScroll > maxW) rowScroll = targetX - maxW;
+        if (targetX - rowScroll < 0) rowScroll = targetX;
+
+        c.save();
+        c.clipRect(left - 8 * k, rowTop - 14 * k, right + 8 * k, rowTop + cardH + 18 * k);
+        for (int i = 0; i < items.size(); i++) {
+            float cx = left + i * (cardW + gap) - rowScroll;
+            if (cx + cardW < left - 20 * k || cx > right + 20 * k) continue;
+            boolean foc = rowFocused && rowSubZone == ROW_CARDS && i == itemIndex;
+            drawLauncherPoster(c, items.get(i), cx, rowTop, cardW, cardH, foc, k);
+        }
+        c.restore();
+
+        // Clean focused title + dual ratings + runtime line below row
+        CoverFlowCatalog.Item cur = items.get(itemIndex);
+        float fy = rowTop + cardH + 38 * k;
+        titlePaint.setTextSize(26 * k);
+        titlePaint.setColor(0xFFFFFFFF);
+        titlePaint.setTextAlign(Paint.Align.LEFT);
+        String t = TextUtils.ellipsize(cur.title, titlePaint, w * 0.45f, TextUtils.TruncateAt.END).toString();
+        c.drawText(t, left, fy, titlePaint);
+
+        float tx = left + titlePaint.measureText(t) + 18 * k;
+        badgePaint.setTextSize(19 * k);
+        badgePaint.setTextAlign(Paint.Align.LEFT);
+        badgePaint.setColor(0xFFFBBF24);
+        String scores = "★ " + cur.rating + " IMDb";
+        if (cur.tomato >= 0) scores += "   🍅 " + cur.tomato + "%";
+        c.drawText(scores, tx, fy, badgePaint);
+
+        tx += badgePaint.measureText(scores) + 18 * k;
+        subPaint.setTextSize(20 * k);
+        subPaint.setColor(0x99FFFFFF);
+        String extra = cur.year + (cur.runtime.isEmpty() ? "" : " · " + cur.runtime) + (cur.genres.isEmpty() ? "" : " · " + cur.genres);
+        c.drawText(extra, tx, fy, subPaint);
+    }
+
+    private void drawLauncherPoster(Canvas c, CoverFlowCatalog.Item item, float x, float y, float w, float h, boolean focused, float k) {
+        float sc = focused ? 1.07f : 1f;
+        float cx = x + w / 2f, cy = y + h / 2f;
+        float r = 16 * k;
+
+        c.save();
+        c.scale(sc, sc, cx, cy);
+        rect.set(x, y, x + w, y + h);
+
+        c.save();
+        clip.reset();
+        clip.addRoundRect(rect, r, r, Path.Direction.CW);
+        c.clipPath(clip);
+
+        Bitmap bmp = catalog.poster(item);
+        if (bmp != null) {
+            imgPaint.setAlpha(255);
+            c.drawBitmap(bmp, null, rect, imgPaint);
+        } else {
+            fill.setColor(item.accent);
+            c.drawRect(rect, fill);
+            subPaint.setTextSize(18 * k);
+            subPaint.setColor(0xFFFFFFFF);
+            c.drawText(TextUtils.ellipsize(item.title, subPaint, w - 16 * k, TextUtils.TruncateAt.END).toString(),
+                    x + 10 * k, y + h * 0.5f, subPaint);
+        }
+
+        // IMDb + RT pills at top
+        badgePaint.setTextSize(14 * k);
+        badgePaint.setTextAlign(Paint.Align.CENTER);
+        String rStr = "★ " + item.rating;
+        float rw = badgePaint.measureText(rStr) + 16 * k;
+        RectF br = new RectF(x + 8 * k, y + 8 * k, x + 8 * k + rw, y + 30 * k);
+        fill.setColor(0xB8000000);
+        c.drawRoundRect(br, 10 * k, 10 * k, fill);
+        badgePaint.setColor(0xFFFBBF24);
+        c.drawText(rStr, br.centerX(), br.centerY() + Ui.halfCap(badgePaint), badgePaint);
+
+        if (item.tomato >= 0) {
+            String rtStr = item.tomato + "%";
+            float rtw = badgePaint.measureText(rtStr) + 14 * k;
+            RectF rtr = new RectF(x + w - 8 * k - rtw, y + 8 * k, x + w - 8 * k, y + 30 * k);
+            fill.setColor(0xB8000000);
+            c.drawRoundRect(rtr, 10 * k, 10 * k, fill);
+            badgePaint.setColor(0xFFFB7185);
+            c.drawText(rtStr, rtr.centerX(), rtr.centerY() + Ui.halfCap(badgePaint), badgePaint);
+        }
+
+        // Primary streaming app badge at bottom-left if available
+        if (!item.offers.isEmpty()) {
+            String app = item.offers.get(0).appName;
+            if (app.contains("Prime")) app = "Prime";
+            else if (app.contains("Hotstar")) app = "Hotstar";
+            float aw = badgePaint.measureText(app) + 16 * k;
+            RectF ar = new RectF(x + 8 * k, y + h - 30 * k, x + 8 * k + aw, y + h - 8 * k);
+            fill.setColor(0xCC111113);
+            c.drawRoundRect(ar, 8 * k, 8 * k, fill);
+            badgePaint.setColor(0xFFFFFFFF);
+            c.drawText(app, ar.centerX(), ar.centerY() + Ui.halfCap(badgePaint), badgePaint);
+        }
+        c.restore();
+
+        border.setStrokeWidth(focused ? 3.5f * k : 1.2f * k);
+        border.setColor(focused ? 0xFFFFFFFF : 0x26FFFFFF);
+        c.drawRoundRect(rect, r, r, border);
+        c.restore();
+    }
+
+    private void drawControlsBar(Canvas c, float left, float right, float y, float k, boolean inFull) {
+        String title = similarMode ? ("Similar to " + similarTitle) : "Worth Watching";
+        subPaint.setTextSize(20 * k);
+        subPaint.setColor(0xB3FFFFFF);
+        c.drawText(title, left, y + 26 * k, subPaint);
+
+        pillPaint.setTextSize(18 * k);
+        pillPaint.setTextAlign(Paint.Align.CENTER);
+
+        String gLabel = genres.isEmpty() ? "Top Rated" : genres.get(genreIndex);
+        String lLabel = CoverFlowCatalog.ALL_LANGS[langIndex];
+        String mt = Prefs.mediaType();
+        String tLabel = "movie".equals(mt) ? "Movies" : "series".equals(mt) ? "Series" : "Movies & Series";
+
+        String[] labels = {
+            gLabel,
+            lLabel,
+            tLabel,
+            "Random Pick",
+            inFull ? "Launcher View" : "Full View"
+        };
+
+        float x = left + subPaint.measureText(title) + 24 * k;
+        boolean ctrlFocused = inFull ? (fullSubZone == FULL_CONTROLS) : (rowFocused && rowSubZone == ROW_CONTROLS);
+
+        for (int i = 0; i < labels.length; i++) {
+            float pw = pillPaint.measureText(labels[i]) + 28 * k, ph = 36 * k;
+            float px = (i == 4) ? (right - pw) : x;
+            rect.set(px, y, px + pw, y + ph);
+            boolean foc = ctrlFocused && controlIndex == i;
+            if (foc) fill.setColor(0xFFFFFFFF);
+            else if (i == 3) fill.setColor(0x33FBBF24);
+            else fill.setColor(0x1EFFFFFF);
+            c.drawRoundRect(rect, ph / 2, ph / 2, fill);
+            pillPaint.setColor(foc ? 0xFF111113 : (i == 3 ? 0xFFFBBF24 : 0xEBFFFFFF));
+            c.drawText(labels[i], rect.centerX(), rect.centerY() + Ui.halfCap(pillPaint), pillPaint);
+            if (i < 4) x += pw + 10 * k;
+        }
+    }
+
+    // MARK: - Drawing: Full-Screen 3D Cover Flow & Action Modal
+
+    void drawFull(Canvas c, int w, int h, float k) {
+        if (!fullOpen) return;
+
         c.drawColor(0xFF060912);
         RadialGradient glow = new RadialGradient(
                 w * 0.5f, h * 0.52f, w * 0.58f,
@@ -309,93 +679,45 @@ final class CoverFlowView implements CoverFlowCatalog.Listener {
         c.drawRect(0, 0, w, h, fill);
         fill.setShader(null);
 
-        // 2. Top Row: Category Pills + Movies/Series/Both Toggle
-        drawTopBar(c, w, k);
+        drawControlsBar(c, 80 * k, w - 80 * k, 52 * k, k, true);
 
-        // 3. Center Stage: iPod 3D Cover Flow Posters
-        if (items.isEmpty()) {
-            titlePaint.setTextSize(32 * k);
-            titlePaint.setColor(0xCCFFFFFF);
-            titlePaint.setTextAlign(Paint.Align.CENTER);
-            c.drawText("Loading top-rated shows…", w * 0.5f, h * 0.48f, titlePaint);
-            titlePaint.setTextAlign(Paint.Align.LEFT);
-        } else {
-            drawCoverFlow(c, w, h, k);
-            drawFooterInfo(c, w, h, k);
+        if (!items.isEmpty()) {
+            drawCoverFlow3D(c, w, h, k);
+            drawFullFooter(c, w, h, k);
         }
 
-        // 4. Optional "Where to Watch" modal overlay
-        if (focusZone == FOCUS_WATCH && !items.isEmpty()) {
-            drawWatchModal(c, w, h, k);
+        if (actionOpen) {
+            drawActionModal(c, w, h, k);
         }
     }
 
-    private void drawTopBar(Canvas c, int w, float k) {
-        float y = 62 * k;
-        float x = 80 * k;
-        pillPaint.setTextSize(21 * k);
-        pillPaint.setTextAlign(Paint.Align.CENTER);
-
-        subPaint.setTextSize(18 * k);
-        subPaint.setColor(0x88FFFFFF);
-        c.drawText("WORTH WATCHING", x, y - 34 * k, subPaint);
-
-        for (int i = 0; i < genres.size(); i++) {
-            String g = genres.get(i);
-            float tw = pillPaint.measureText(g);
-            float pw = tw + 34 * k, ph = 42 * k;
-            rect.set(x, y, x + pw, y + ph);
-            boolean sel = (i == catIndex);
-            boolean foc = (focusZone == FOCUS_CATS && sel);
-            fill.setColor(foc ? 0xFFFFFFFF : sel ? 0x44FFFFFF : 0x1AFFFFFF);
-            c.drawRoundRect(rect, ph / 2, ph / 2, fill);
-            pillPaint.setColor(foc ? 0xFF111113 : 0xF0FFFFFF);
-            c.drawText(g, rect.centerX(), rect.centerY() + Ui.halfCap(pillPaint), pillPaint);
-            x += pw + 12 * k;
+    void drawModalIfOpen(Canvas c, int w, int h, float k) {
+        if (actionOpen && !fullOpen) {
+            drawActionModal(c, w, h, k);
         }
-
-        // Movies / Series / Both Toggle Pill on Top Right
-        String mt = Prefs.mediaType();
-        String mediaLabel = "movie".equals(mt) ? "Movies" : "series".equals(mt) ? "Series" : "Movies & Series";
-        float mw = pillPaint.measureText(mediaLabel) + 38 * k, mh = 42 * k;
-        float right = w - 80 * k;
-        rect.set(right - mw, y, right, y + mh);
-        boolean mFoc = (focusZone == FOCUS_MEDIA);
-        fill.setColor(mFoc ? 0xFFFFFFFF : 0x26FFFFFF);
-        c.drawRoundRect(rect, mh / 2, mh / 2, fill);
-        pillPaint.setColor(mFoc ? 0xFF111113 : 0xF0FFFFFF);
-        c.drawText(mediaLabel, rect.centerX(), rect.centerY() + Ui.halfCap(pillPaint), pillPaint);
     }
 
-    private void drawCoverFlow(Canvas c, int w, int h, float k) {
-        float cx = w * 0.5f;
-        float cy = h * 0.45f;
-        float cardW = 248 * k;
-        float cardH = 364 * k;
-        float radius = 18 * k;
-
+    private void drawCoverFlow3D(Canvas c, int w, int h, float k) {
+        float cx = w * 0.5f, cy = h * 0.46f;
+        float cardW = 248 * k, cardH = 364 * k, radius = 18 * k;
         int centerIdx = Math.round(smoothPos);
-        // Draw outer cards first, center card last so it sits on top
         for (int step = 3; step >= 0; step--) {
-            if (step == 0) {
-                drawCard(c, centerIdx, cx, cy, cardW, cardH, radius, k);
-            } else {
-                drawCard(c, centerIdx - step, cx, cy, cardW, cardH, radius, k);
-                drawCard(c, centerIdx + step, cx, cy, cardW, cardH, radius, k);
+            if (step == 0) drawCard3D(c, centerIdx, cx, cy, cardW, cardH, radius, k);
+            else {
+                drawCard3D(c, centerIdx - step, cx, cy, cardW, cardH, radius, k);
+                drawCard3D(c, centerIdx + step, cx, cy, cardW, cardH, radius, k);
             }
         }
     }
 
-    private void drawCard(Canvas c, int idx, float cx, float cy, float cardW, float cardH, float radius, float k) {
+    private void drawCard3D(Canvas c, int idx, float cx, float cy, float cardW, float cardH, float radius, float k) {
         if (idx < 0 || idx >= items.size()) return;
-        float d = idx - smoothPos;
-        float abs = Math.abs(d);
+        float d = idx - smoothPos, abs = Math.abs(d);
         if (abs > 3.2f) return;
 
         CoverFlowCatalog.Item item = items.get(idx);
         Bitmap bmp = catalog.poster(item);
 
-        // Cover Flow geometry: center pops forward, sides tilt inward ±42 deg
         float tx = d == 0 ? 0 : Math.signum(d) * (250 * k + (abs - 1f) * 155 * k);
         if (abs < 1f) tx = d * 250 * k;
         float rotY = d == 0 ? 0 : (d > 0 ? -42f * Math.min(1f, abs) : 42f * Math.min(1f, abs));
@@ -408,7 +730,6 @@ final class CoverFlowView implements CoverFlowCatalog.Listener {
         camera.rotateY(rotY);
         camera.getMatrix(matrix);
         camera.restore();
-
         matrix.preTranslate(-cardW / 2f, -cardH / 2f);
         matrix.postScale(scale, scale);
         matrix.postTranslate(cx + tx, cy);
@@ -416,7 +737,6 @@ final class CoverFlowView implements CoverFlowCatalog.Listener {
 
         rect.set(0, 0, cardW, cardH);
 
-        // Subtle iPod mirror reflection below the poster
         if (bmp != null) {
             c.save();
             c.translate(0, cardH + 12 * k);
@@ -426,29 +746,21 @@ final class CoverFlowView implements CoverFlowCatalog.Listener {
             c.restore();
         }
 
-        // Clip rounded poster
         c.save();
         clip.reset();
         clip.addRoundRect(rect, radius, radius, Path.Direction.CW);
         c.clipPath(clip);
-
         if (bmp != null) {
             imgPaint.setAlpha(Math.round(255 * alpha));
             c.drawBitmap(bmp, null, rect, imgPaint);
         } else {
             fill.setColor(Ui.alpha(item.accent, alpha));
             c.drawRect(rect, fill);
-            titlePaint.setTextSize(24 * k);
-            titlePaint.setColor(Ui.alpha(0xFFFFFFFF, alpha));
-            c.drawText(TextUtils.ellipsize(item.title, titlePaint, cardW - 28 * k, TextUtils.TruncateAt.END).toString(),
-                    14 * k, cardH * 0.5f, titlePaint);
         }
-
-        // IMDb rating pill in top-left corner of poster
         badgePaint.setTextSize(17 * k);
         badgePaint.setTextAlign(Paint.Align.CENTER);
-        String rText = "★ " + item.rating;
-        float rw = badgePaint.measureText(rText) + 20 * k;
+        String rText = "★ " + item.rating + (item.tomato >= 0 ? "  🍅 " + item.tomato + "%" : "");
+        float rw = badgePaint.measureText(rText) + 22 * k;
         RectF br = new RectF(12 * k, 12 * k, 12 * k + rw, 38 * k);
         fill.setColor(Ui.alpha(0xFF000000, 0.72f * alpha));
         c.drawRoundRect(br, 13 * k, 13 * k, fill);
@@ -456,86 +768,50 @@ final class CoverFlowView implements CoverFlowCatalog.Listener {
         c.drawText(rText, br.centerX(), br.centerY() + Ui.halfCap(badgePaint), badgePaint);
         c.restore();
 
-        // Crisp border on focused center card
-        if (abs < 0.35f && focusZone == FOCUS_FLOW) {
-            border.setStrokeWidth(3.5f * k);
-            border.setColor(0xEEFFFFFF);
-            c.drawRoundRect(rect, radius, radius, border);
-        } else {
-            border.setStrokeWidth(1.5f * k);
-            border.setColor(Ui.alpha(0xFFFFFFFF, 0.20f * alpha));
-            c.drawRoundRect(rect, radius, radius, border);
-        }
-
+        border.setStrokeWidth((abs < 0.35f && fullSubZone == FULL_FLOW) ? 3.5f * k : 1.5f * k);
+        border.setColor((abs < 0.35f && fullSubZone == FULL_FLOW) ? 0xEEFFFFFF : Ui.alpha(0xFFFFFFFF, 0.20f * alpha));
+        c.drawRoundRect(rect, radius, radius, border);
         c.restore();
     }
 
-    private void drawFooterInfo(Canvas c, int w, int h, float k) {
-        if (items.isEmpty()) return;
-        CoverFlowCatalog.Item cur = items.get(flowIndex);
-        float left = 80 * k;
-        float bottom = h - 56 * k;
+    private void drawFullFooter(Canvas c, int w, int h, float k) {
+        CoverFlowCatalog.Item cur = items.get(itemIndex);
+        float left = 80 * k, bottom = h - 52 * k;
 
-        // Rating + Year + Genre pill line
         badgePaint.setTextSize(19 * k);
-        badgePaint.setTextAlign(Paint.Align.CENTER);
-        String scoreTag = "★ " + cur.rating + " IMDb";
-        float bw = badgePaint.measureText(scoreTag) + 24 * k;
-        rect.set(left, bottom - 118 * k, left + bw, bottom - 86 * k);
-        fill.setColor(0x33FBBF24);
-        c.drawRoundRect(rect, 16 * k, 16 * k, fill);
+        badgePaint.setTextAlign(Paint.Align.LEFT);
         badgePaint.setColor(0xFFFBBF24);
-        c.drawText(scoreTag, rect.centerX(), rect.centerY() + Ui.halfCap(badgePaint), badgePaint);
+        String score = "★ " + cur.rating + " IMDb" + (cur.tomato >= 0 ? "   🍅 " + cur.tomato + "%" : "");
+        c.drawText(score, left, bottom - 92 * k, badgePaint);
 
-        subPaint.setTextSize(22 * k);
+        subPaint.setTextSize(21 * k);
         subPaint.setColor(0xAAFFFFFF);
-        String meta = cur.year + (cur.genres.isEmpty() ? "" : "  ·  " + cur.genres) + "  ·  " + ("series".equals(cur.type) ? "Series" : "Movie");
-        c.drawText(meta, rect.right + 18 * k, rect.centerY() + Ui.halfCap(subPaint), subPaint);
+        String meta = cur.year + (cur.runtime.isEmpty() ? "" : " · " + cur.runtime) + (cur.genres.isEmpty() ? "" : " · " + cur.genres);
+        c.drawText(meta, left + badgePaint.measureText(score) + 20 * k, bottom - 92 * k, subPaint);
 
-        // Title
-        titlePaint.setTextSize(42 * k);
+        titlePaint.setTextSize(40 * k);
         titlePaint.setColor(0xFFFFFFFF);
         titlePaint.setTextAlign(Paint.Align.LEFT);
-        c.drawText(TextUtils.ellipsize(cur.title, titlePaint, w * 0.62f, TextUtils.TruncateAt.END).toString(),
+        c.drawText(TextUtils.ellipsize(cur.title, titlePaint, w * 0.78f, TextUtils.TruncateAt.END).toString(),
                 left, bottom - 40 * k, titlePaint);
 
-        // Description
-        subPaint.setTextSize(21 * k);
+        subPaint.setTextSize(20 * k);
         subPaint.setColor(0x99FFFFFF);
-        String desc = cur.desc == null ? "" : cur.desc;
-        c.drawText(TextUtils.ellipsize(desc, subPaint, w * 0.62f, TextUtils.TruncateAt.END).toString(),
+        c.drawText(TextUtils.ellipsize(cur.desc == null ? "" : cur.desc, subPaint, w * 0.78f, TextUtils.TruncateAt.END).toString(),
                 left, bottom - 4 * k, subPaint);
-
-        // Right-side action hints
-        pillPaint.setTextSize(20 * k);
-        pillPaint.setTextAlign(Paint.Align.CENTER);
-        String okHint = "OK: Where to Watch";
-        float hw = pillPaint.measureText(okHint) + 34 * k, hh = 44 * k;
-        rect.set(w - 80 * k - hw, bottom - 70 * k, w - 80 * k, bottom - 26 * k);
-        fill.setColor(0xFFFFFFFF);
-        c.drawRoundRect(rect, hh / 2, hh / 2, fill);
-        pillPaint.setColor(0xFF111113);
-        c.drawText(okHint, rect.centerX(), rect.centerY() + Ui.halfCap(pillPaint), pillPaint);
-
-        subPaint.setTextSize(17 * k);
-        subPaint.setColor(0x80FFFFFF);
-        subPaint.setTextAlign(Paint.Align.RIGHT);
-        c.drawText("↑ Categories / Home   ·   ↓ Inputs & Audio", w - 80 * k, bottom, subPaint);
-        subPaint.setTextAlign(Paint.Align.LEFT);
     }
 
-    private void drawWatchModal(Canvas c, int w, int h, float k) {
-        fill.setColor(0xB8000000);
+    private void drawActionModal(Canvas c, int w, int h, float k) {
+        fill.setColor(0xBA000000);
         c.drawRect(0, 0, w, h, fill);
 
-        CoverFlowCatalog.Item cur = items.get(flowIndex);
-        float mw = 600 * k;
-        float rowH = 64 * k;
-        float mh = 136 * k + watchApps.size() * (rowH + 10 * k);
+        CoverFlowCatalog.Item cur = items.get(itemIndex);
+        float mw = 600 * k, rowH = 62 * k;
+        float mh = 132 * k + actions.size() * (rowH + 10 * k);
         float left = (w - mw) / 2f, top = (h - mh) / 2f;
 
         rect.set(left, top, left + mw, top + mh);
-        fill.setColor(0xF0181A22);
+        fill.setColor(0xF2181A22);
         c.drawRoundRect(rect, 24 * k, 24 * k, fill);
         border.setStrokeWidth(1.5f * k);
         border.setColor(0x33FFFFFF);
@@ -544,23 +820,24 @@ final class CoverFlowView implements CoverFlowCatalog.Listener {
         titlePaint.setTextSize(28 * k);
         titlePaint.setColor(0xFFFFFFFF);
         titlePaint.setTextAlign(Paint.Align.LEFT);
-        c.drawText("Watch \"" + TextUtils.ellipsize(cur.title, titlePaint, mw - 160 * k, TextUtils.TruncateAt.END) + "\"",
-                left + 32 * k, top + 56 * k, titlePaint);
+        c.drawText(TextUtils.ellipsize(cur.title, titlePaint, mw - 64 * k, TextUtils.TruncateAt.END).toString(),
+                left + 32 * k, top + 54 * k, titlePaint);
 
         subPaint.setTextSize(18 * k);
-        subPaint.setColor(0x88FFFFFF);
-        c.drawText("Choose an app on your TV", left + 32 * k, top + 88 * k, subPaint);
+        subPaint.setColor(0x99FFFFFF);
+        String meta = "★ " + cur.rating + (cur.tomato >= 0 ? "  ·  🍅 " + cur.tomato + "%" : "") + (cur.runtime.isEmpty() ? "" : "  ·  " + cur.runtime);
+        c.drawText(meta, left + 32 * k, top + 86 * k, subPaint);
 
-        pillPaint.setTextSize(22 * k);
+        pillPaint.setTextSize(21 * k);
         pillPaint.setTextAlign(Paint.Align.LEFT);
-        float ry = top + 114 * k;
-        for (int i = 0; i < watchApps.size(); i++) {
-            boolean sel = (i == watchIndex);
+        float ry = top + 112 * k;
+        for (int i = 0; i < actions.size(); i++) {
+            boolean sel = (i == actionIndex);
             rect.set(left + 28 * k, ry, left + mw - 28 * k, ry + rowH);
             fill.setColor(sel ? 0xFFFFFFFF : 0x1AFFFFFF);
             c.drawRoundRect(rect, 14 * k, 14 * k, fill);
             pillPaint.setColor(sel ? 0xFF111113 : 0xF0FFFFFF);
-            c.drawText("Search in " + watchApps.get(i)[0], rect.left + 24 * k, rect.centerY() + Ui.halfCap(pillPaint), pillPaint);
+            c.drawText(actions.get(i).label, rect.left + 24 * k, rect.centerY() + Ui.halfCap(pillPaint), pillPaint);
             ry += rowH + 10 * k;
         }
     }

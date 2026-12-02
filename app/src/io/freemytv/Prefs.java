@@ -131,6 +131,26 @@ final class Prefs {
     }
     static void setMediaType(String v) { put("cf_media", v); }
 
+    static String pickLanguage() {
+        String v = sp().getString("cf_lang", "All");
+        return "Hindi".equals(v) || "English".equals(v) || "Marathi".equals(v) ? v : "All";
+    }
+    static void setPickLanguage(String v) { put("cf_lang", v); }
+
+    static boolean isHiddenTitle(String id) {
+        if (id == null || id.isEmpty()) return false;
+        String raw = sp().getString("cf_hidden", "");
+        return raw.contains("|" + id + "|");
+    }
+
+    static void hideTitle(String id) {
+        if (id == null || id.isEmpty()) return;
+        String raw = sp().getString("cf_hidden", "|");
+        if (!raw.contains("|" + id + "|")) {
+            put("cf_hidden", raw + id + "|");
+        }
+    }
+
     static double minRating() {
         try { return Double.parseDouble(sp().getString("cf_min_rating", "7.5")); }
         catch (Exception e) { return 7.5; }
