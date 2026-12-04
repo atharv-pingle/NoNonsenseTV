@@ -689,14 +689,14 @@ final class CoverFlowView implements CoverFlowCatalog.Listener {
     void drawInDrawer(Canvas c, int w, int h, float k) {
         float left = 80 * k;
         float right = 1840 * k;
-        float barY = 702 * k;
+        float barY = 688 * k;
 
         drawControlsBar(c, left, right, barY, k, false);
 
-        float rowTop = 758 * k;
-        float cardW = 148 * k;
-        float cardH = 216 * k;
-        float gap = 22 * k;
+        float rowTop = 740 * k;
+        float cardW = 140 * k;
+        float cardH = 204 * k;
+        float gap = 20 * k;
 
         if (items.isEmpty()) {
             subPaint.setTextSize(22 * k);
@@ -718,7 +718,7 @@ final class CoverFlowView implements CoverFlowCatalog.Listener {
                 : itemIndex;
 
         c.save();
-        c.clipRect(left - 18 * k, rowTop - 20 * k, right + 18 * k, rowTop + cardH + 20 * k);
+        c.clipRect(left - 18 * k, rowTop - 22 * k, right + 18 * k, rowTop + cardH + 22 * k);
         for (int i = 0; i < items.size(); i++) {
             float cx = left + i * (cardW + gap) - rowScroll;
             if (cx + cardW < left - 24 * k || cx > right + 24 * k) continue;
@@ -730,7 +730,7 @@ final class CoverFlowView implements CoverFlowCatalog.Listener {
         // Only show movie title & ratings when focus is actually on a movie poster
         if (!rowFocused || rowSubZone != ROW_CARDS || displayIdx < 0 || displayIdx >= items.size()) return;
         CoverFlowCatalog.Item cur = items.get(displayIdx);
-        float fy = rowTop + cardH + 38 * k;
+        float fy = 1018 * k;
         titlePaint.setTextSize(26 * k);
         titlePaint.setColor(0xFFFFFFFF);
         titlePaint.setTextAlign(Paint.Align.LEFT);
