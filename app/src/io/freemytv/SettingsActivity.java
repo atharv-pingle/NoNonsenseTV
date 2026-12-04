@@ -122,7 +122,7 @@ public class SettingsActivity extends Activity {
         private final SettingsActivity activity;
         private final Scene scene = new Scene();
         private final Handler handler = new Handler(Looper.getMainLooper());
-        private final Spring[] pop = new Spring[12];
+        private final Spring[] pop = new Spring[16];
         private final List<String> appPkgs = new ArrayList<>(), appLabels = new ArrayList<>();
         // The list picker (the app of a remote button): what it shows, which one is in use, where we are.
         private final List<String> pickLabels = new ArrayList<>();
@@ -222,8 +222,9 @@ public class SettingsActivity extends Activity {
                 case HOME_SETTINGS:
                 case REMOTE_KEYS: {
                     boolean keys = screen == REMOTE_KEYS;
+                    int at = keys ? row : pickScroll + row;
                     String[] labels = keys ? keyLabels() : settingLabels(), values = keys ? keyValues() : settingValues();
-                    return row < labels.length ? labels[row] + ", " + values[row] : "";
+                    return at < labels.length ? labels[at] + ", " + values[at] : "";
                 }
                 case PICKER: {
                     int at = pickScroll + row;
@@ -334,8 +335,8 @@ public class SettingsActivity extends Activity {
             switch (screen) {
                 case MAIN: return 6;
                 case HOME_CHOICE: return 2;
-                case HOME_SETTINGS: return settingLabels().length;
-                case GENRES_EDIT: return CoverFlowCatalog.ALL_GENRES.length;
+                case HOME_SETTINGS: return Math.min(PICK_VISIBLE, settingLabels().length);
+                case GENRES_EDIT: return Math.min(PICK_VISIBLE, CoverFlowCatalog.ALL_GENRES.length);
                 case PICKER: return Math.min(PICK_VISIBLE, pickLabels.size());
                 case SHELF_EDIT: return Math.min(PICK_VISIBLE, shelfRows.size());
                 default: return Prefs.KEYS.length;
@@ -606,7 +607,10 @@ public class SettingsActivity extends Activity {
                                 focus = pickFor == PICK_CITY ? CITY_ROW : 0;
                                 screen = HOME_SETTINGS;
                             } else if (screen == GENRES_EDIT) {
-                                focus = COIN_ROWS + HomeData.COIN_NAMES.length + 4;
+                                int target = COIN_ROWS + HomeData.COIN_NAMES.length + 4;
+                                int maxScroll = Math.max(0, settingLabels().length - PICK_VISIBLE);
+                                pickScroll = Math.min(maxScroll, Math.max(0, target - PICK_VISIBLE + 1));
+                                focus = target - pickScroll;
                                 screen = HOME_SETTINGS;
                             } else if (screen == PICKER) {
                                 focus = pickFor - 1;
@@ -738,7 +742,8 @@ public class SettingsActivity extends Activity {
                 Prefs.setKeyApp(Prefs.KEYS[focus], appPkgs.get(next));
                 return;
             }
-            switch (focus) {
+            int item = screen == HOME_SETTINGS ? pickScroll + focus : focus;
+            switch (item) {
                 case 0: break;   // OK opens the language picker.
                 case 1: {
                     int at = java.util.Arrays.asList(UNITS).indexOf(Prefs.temperature());
@@ -756,22 +761,23 @@ public class SettingsActivity extends Activity {
                 case 6: Prefs.setQuotes(!Prefs.quotes()); break;
                 default: {
                     int coinEnd = COIN_ROWS + HomeData.COIN_NAMES.length;
-                    if (focus == coinEnd) Prefs.setScenes(!Prefs.scenes());
-                    else if (focus == coinEnd + 1) Prefs.setWeatherFx(!Prefs.weatherFx());
-                    else if (focus == coinEnd + 2) Prefs.setOled(!Prefs.oled());
-                    else if (focus == coinEnd + 3) {
+                    if (item == coinEnd) Prefs.setScenes(!Prefs.scenes());
+                    else if (item == coinEnd + 1) Prefs.setWeatherFx(!Prefs.weatherFx());
+                    else if (item == coinEnd + 2) Prefs.setOled(!Prefs.oled());
+                    else if (item == coinEnd + 3) {
                         double[] ratings = {7.0, 7.5, 8.0, 8.5};
                         double cur = Prefs.minRating();
                         int idx = 1;
                         for (int r = 0; r < ratings.length; r++) if (Math.abs(ratings[r] - cur) < 0.05) idx = r;
                         Prefs.setMinRating(ratings[(idx + dir + ratings.length) % ratings.length]);
-                    } else if (focus == coinEnd + 4) {
+                    } else if (item == coinEnd + 4) {
+                        pickScroll = 0;
                         focus = 0;
                         screen = GENRES_EDIT;
                         invalidate();
                         return;
                     }
-                    else if (Prefs.quotes()) Prefs.setCoin(focus - COIN_ROWS, !Prefs.coin(focus - COIN_ROWS));
+                    else if (Prefs.quotes()) Prefs.setCoin(item - COIN_ROWS, !Prefs.coin(item - COIN_ROWS));
                     else return;
                     break;
                 }
@@ -831,11 +837,14 @@ public class SettingsActivity extends Activity {
         }
 
         private boolean scrolling() {
-            return screen == PICKER || screen == SHELF_EDIT;
+            return screen == PICKER || screen == SHELF_EDIT || screen == HOME_SETTINGS || screen == GENRES_EDIT;
         }
 
         private int listSize() {
-            return screen == SHELF_EDIT ? shelfRows.size() : pickLabels.size();
+            if (screen == SHELF_EDIT) return shelfRows.size();
+            if (screen == HOME_SETTINGS) return settingLabels().length;
+            if (screen == GENRES_EDIT) return CoverFlowCatalog.ALL_GENRES.length;
+            return pickLabels.size();
         }
 
         // MARK: - Shelf editor
@@ -898,15 +907,17 @@ public class SettingsActivity extends Activity {
         private void drawGenresEditor(Canvas c) {
             Paint heading = Ui.text(Ui.displaySemibold, 34 * k, 0xFFFFFFFF);
             c.drawText("Pick Categories", LIST_X * k + 30 * k, (LIST_TOP - 24) * k, heading);
-            for (int i = 0; i < CoverFlowCatalog.ALL_GENRES.length; i++) {
+            int rows = rowCount();
+            for (int i = 0; i < rows; i++) {
+                int at = pickScroll + i;
                 float y = (LIST_TOP + 20 + i * (LIST_ROW_H + LIST_ROW_GAP)) * k;
                 rowRect.set(LIST_X * k, y, LIST_R * k, y + LIST_ROW_H * k);
                 float f = drawRowBackground(c, i);
                 rowLabel.setColor(blend(0xF2FFFFFF, INK, f));
                 rowValue.setColor(blend(0xB3FFFFFF, 0xB31C1C1E, f));
                 float base = rowRect.centerY() + Ui.halfCap(rowLabel);
-                c.drawText(CoverFlowCatalog.ALL_GENRES[i], rowRect.left + 30 * k, base, rowLabel);
-                c.drawText(onOff(Prefs.genre(i)), rowRect.right - 30 * k, base, rowValue);
+                c.drawText(CoverFlowCatalog.ALL_GENRES[at], rowRect.left + 30 * k, base, rowLabel);
+                c.drawText(onOff(Prefs.genre(at)), rowRect.right - 30 * k, base, rowValue);
             }
         }
 
@@ -986,20 +997,22 @@ public class SettingsActivity extends Activity {
             Paint heading = Ui.text(Ui.displaySemibold, 34 * k, 0xFFFFFFFF);
             c.drawText(keys ? Ui.tr("Remote Buttons") : Ui.tr("Home Settings"),
                     LIST_X * k + 30 * k, (LIST_TOP - 24) * k, heading);
-            for (int i = 0; i < labels.length; i++) {
+            int rows = keys ? labels.length : rowCount();
+            for (int i = 0; i < rows; i++) {
+                int at = keys ? i : pickScroll + i;
                 float y = (LIST_TOP + 20 + i * (LIST_ROW_H + LIST_ROW_GAP)) * k;
                 rowRect.set(LIST_X * k, y, LIST_R * k, y + LIST_ROW_H * k);
                 float f = drawRowBackground(c, i);
                 rowLabel.setColor(blend(0xF2FFFFFF, INK, f));
-                boolean locked = !keys && i >= COIN_ROWS && i < COIN_ROWS + HomeData.COIN_NAMES.length && !Prefs.quotes();
+                boolean locked = !keys && at >= COIN_ROWS && at < COIN_ROWS + HomeData.COIN_NAMES.length && !Prefs.quotes();
                 rowValue.setColor(blend(locked ? 0x59FFFFFF : 0xB3FFFFFF, locked ? 0x591C1C1E : 0xB31C1C1E, f));
                 if (locked) rowLabel.setColor(blend(0x73FFFFFF, 0x731C1C1E, f));
                 float base = rowRect.centerY() + Ui.halfCap(rowLabel);
-                c.drawText(labels[i], rowRect.left + 30 * k, base, rowLabel);
-                c.drawText(values[i], rowRect.right - 30 * k, base, rowValue);
+                c.drawText(labels[at], rowRect.left + 30 * k, base, rowLabel);
+                c.drawText(values[at], rowRect.right - 30 * k, base, rowValue);
             }
             Paint hint = Ui.text(Ui.regular, 23 * k, 0x8CFFFFFF);
-            float hy = (LIST_TOP + 20 + labels.length * (LIST_ROW_H + LIST_ROW_GAP) + 36) * k;
+            float hy = (LIST_TOP + 20 + rows * (LIST_ROW_H + LIST_ROW_GAP) + 36) * k;
             c.drawText(Ui.tr("OK or the arrows change the value."), LIST_X * k + 30 * k, hy, hint);
             if (keys) {
                 c.drawText(RemoteKeys.VESTEL ? Ui.tr("YouTube, Prime Video and Google Play: the TV itself controls those buttons.")
@@ -1038,7 +1051,8 @@ public class SettingsActivity extends Activity {
                 focus = pickFor - 1;
                 screen = REMOTE_KEYS;
             } else if (screen == GENRES_EDIT) {
-                Prefs.setGenre(focus, !Prefs.genre(focus));
+                int at = pickScroll + focus;
+                Prefs.setGenre(at, !Prefs.genre(at));
                 invalidate();
                 return;
             } else if (screen == SHELF_EDIT) {
@@ -1047,9 +1061,9 @@ public class SettingsActivity extends Activity {
                 return;
             } else if (screen == REMOTE_KEYS) {
                 openPicker(focus + 1);
-            } else if (screen == HOME_SETTINGS && focus == 0) {
+            } else if (screen == HOME_SETTINGS && pickScroll + focus == 0) {
                 openPicker(PICK_LANGUAGE);
-            } else if (screen == HOME_SETTINGS && focus == CITY_ROW) {
+            } else if (screen == HOME_SETTINGS && pickScroll + focus == CITY_ROW) {
                 askCity();
                 return;
             } else if (screen == HOME_SETTINGS) {
@@ -1065,6 +1079,7 @@ public class SettingsActivity extends Activity {
                 activity.showPreview();
             } else if (focus == 2) {
                 screen = HOME_SETTINGS;
+                pickScroll = 0;
                 focus = 0;
             } else if (focus == 3) {
                 openShelfEditor();

@@ -171,6 +171,12 @@ final class Prefs {
         return out;
     }
 
+    static String pickPlatform() { return sp().getString("cf_platform", "All Apps"); }
+    static void setPickPlatform(String p) { put("cf_platform", p); }
+
+    static String myListJson() { return sp().getString("cf_mylist", "[]"); }
+    static void setMyListJson(String json) { put("cf_mylist", json); }
+
     static boolean quotes() { return sp().getBoolean("quotes", Config.SHOW_CRYPTO); }
     static void setQuotes(boolean on) { put("quotes", on); }
 

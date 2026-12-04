@@ -63,9 +63,10 @@ final class CoverFlowCatalog {
     }
 
     static final String[] ALL_GENRES = {
-        "Top Rated", "Action", "Sci-Fi", "Thriller", "Crime", "Comedy", "Drama", "Mystery", "Adventure"
+        "Top Rated", "My List", "Action", "Sci-Fi", "Thriller", "Crime", "Comedy", "Drama", "Mystery", "Adventure"
     };
     static final String[] ALL_LANGS = {"All", "Hindi", "English", "Marathi"};
+    static final String[] ALL_PLATFORMS = {"All Apps", "Netflix", "Prime Video", "JioHotstar", "Apple TV", "SonyLIV", "ZEE5"};
 
     private static final String[] MARATHI_TITLES = {
         "Sairat", "Natsamrat", "Tumbbad", "Fandry", "Court", "Killa", "Me Vasantrao",
@@ -125,8 +126,44 @@ final class CoverFlowCatalog {
         });
     }
 
-    List<Item> items(String genre, String lang, String mediaType, double minScore) {
-        String key = genre + "|" + lang + "|" + mediaType + "|" + minScore;
+    synchronized List<Item> myListItems() {
+        List<Item> out = parseCache(Prefs.myListJson());
+        return out != null ? out : new ArrayList<>();
+    }
+
+    synchronized boolean isInMyList(String id) {
+        if (id == null) return false;
+        for (Item it : myListItems()) if (id.equals(it.id)) return true;
+        return false;
+    }
+
+    synchronized boolean toggleMyList(Item item) {
+        if (item == null || item.id == null) return false;
+        List<Item> list = myListItems();
+        boolean removed = false;
+        for (int i = list.size() - 1; i >= 0; i--) {
+            if (item.id.equals(list.get(i).id)) {
+                list.remove(i);
+                removed = true;
+            }
+        }
+        if (!removed) list.add(0, item);
+        Prefs.setMyListJson(serialize(list));
+        notifyListeners();
+        return !removed;
+    }
+
+    List<Item> items(String genre, String lang, String platform, String mediaType, double minScore) {
+        if ("My List".equals(genre)) {
+            List<Item> saved = myListItems();
+            List<Item> out = new ArrayList<>();
+            for (Item it : saved) {
+                if (!"both".equals(mediaType) && !mediaType.equals(it.type)) continue;
+                out.add(it);
+            }
+            return out;
+        }
+        String key = genre + "|" + lang + "|" + platform + "|" + mediaType + "|" + minScore;
         List<Item> raw = memory.get(key);
         if (raw == null) {
             String saved = cache.getString(key, null);
@@ -138,7 +175,7 @@ final class CoverFlowCatalog {
         long at = cache.getLong(key + "|at", 0);
         if ((raw == null || System.currentTimeMillis() - at > 6 * 3600_000L) && !Boolean.TRUE.equals(loadingCats.get(key))) {
             loadingCats.put(key, true);
-            io.execute(() -> fetchCategory(genre, lang, mediaType, minScore, key));
+            io.execute(() -> fetchCategory(genre, lang, platform, mediaType, minScore, key));
         }
         if (raw == null) return Collections.emptyList();
         List<Item> filtered = new ArrayList<>();
@@ -148,12 +185,25 @@ final class CoverFlowCatalog {
         return filtered;
     }
 
+    void searchTitles(String query, final SimilarCallback cb) {
+        if (query == null || query.trim().isEmpty()) return;
+        io.execute(() -> {
+            try {
+                List<Item> res = queryJustWatch(null, "All", "All Apps", "both", 0.0, 20, query.trim());
+                main.post(() -> cb.onSimilar(res));
+            } catch (Exception e) {
+                AppLog.w("CoverFlow search: " + e.getMessage());
+                main.post(() -> cb.onSimilar(Collections.emptyList()));
+            }
+        });
+    }
+
     void fetchSimilar(Item base, double minScore, final SimilarCallback cb) {
         if (base == null) return;
         io.execute(() -> {
             try {
                 String g = base.primaryGenre.isEmpty() ? "Top Rated" : base.primaryGenre;
-                List<Item> res = queryJustWatch(g, "All", base.type, minScore, 15, null);
+                List<Item> res = queryJustWatch(g, "All", "All Apps", base.type, minScore, 15, null);
                 List<Item> out = new ArrayList<>();
                 for (Item it : res) {
                     if (!it.id.equals(base.id) && !Prefs.isHiddenTitle(it.id)) out.add(it);
@@ -188,13 +238,13 @@ final class CoverFlowCatalog {
         return null;
     }
 
-    private void fetchCategory(String genre, String lang, String mediaType, double minScore, String key) {
+    private void fetchCategory(String genre, String lang, String platform, String mediaType, double minScore, String key) {
         try {
             List<Item> out;
             if ("Marathi".equals(lang)) {
                 out = fetchMarathi(minScore);
             } else {
-                out = queryJustWatch(genre, lang, mediaType, minScore, 40, null);
+                out = queryJustWatch(genre, lang, platform, mediaType, minScore, 40, null);
             }
             if (!out.isEmpty()) {
                 memory.put(key, out);
@@ -214,14 +264,14 @@ final class CoverFlowCatalog {
     private List<Item> fetchMarathi(double minScore) throws Exception {
         List<Item> out = new ArrayList<>();
         for (String title : MARATHI_TITLES) {
-            List<Item> found = queryJustWatch("Top Rated", "All", "both", minScore, 1, title);
+            List<Item> found = queryJustWatch("Top Rated", "All", "All Apps", "both", minScore, 1, title);
             if (!found.isEmpty()) out.add(found.get(0));
         }
         Collections.sort(out, (a, b) -> Double.compare(b.score, a.score));
         return out;
     }
 
-    private List<Item> queryJustWatch(String genre, String lang, String mediaType, double minScore, int count, String search) throws Exception {
+    private List<Item> queryJustWatch(String genre, String lang, String platform, String mediaType, double minScore, int count, String search) throws Exception {
         JSONObject filter = new JSONObject();
         if (search != null && !search.isEmpty()) {
             filter.put("searchQuery", search);
@@ -237,6 +287,8 @@ final class CoverFlowCatalog {
             } else if ("English".equals(lang)) {
                 filter.put("productionCountries", new JSONArray().put("US").put("GB"));
             }
+            String jwPkg = mapPlatformFilter(platform);
+            if (jwPkg != null) filter.put("packages", new JSONArray().put(jwPkg));
         }
 
         JSONObject vars = new JSONObject()
@@ -344,6 +396,19 @@ final class CoverFlowCatalog {
             case "mys": return "Mystery";
             case "adv": return "Adventure";
             default: return shortName.toUpperCase(Locale.US);
+        }
+    }
+
+    private static String mapPlatformFilter(String p) {
+        if (p == null) return null;
+        switch (p) {
+            case "Netflix": return "nfx";
+            case "Prime Video": return "prv";
+            case "JioHotstar": return "hst";
+            case "Apple TV": return "atp";
+            case "SonyLIV": return "slv";
+            case "ZEE5": return "ze5";
+            default: return null;
         }
     }
 
